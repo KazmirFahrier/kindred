@@ -28,7 +28,7 @@ large-scale data pipelines**. Together they cover the full JD without overlap.
 | 6 | Evaluation harness + graph ablation, plus LLM-as-judge faithfulness with Cohen's kappa | ✅ built |
 | 7 | FastAPI online serving: cached deps, latency budget, benchmark | ✅ built |
 
-All seven phases built. Full plan: [`../kindred_project_plan.md`](../kindred_project_plan.md).
+All seven phases are built and included in this repository.
 
 ---
 
