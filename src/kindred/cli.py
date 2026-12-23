@@ -1,9 +1,10 @@
-"""Command-line entrypoint: ``kindred pipeline``."""
+"""Command-line entrypoint: ``kindred <command>``."""
 
 from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from kindred.config import Settings
 from kindred.graph.build import build_taste_graph, graph_summary
@@ -11,9 +12,10 @@ from kindred.llm.agent import TasteAgent
 from kindred.llm.judge import FaithfulnessJudge, OracleJudgeClient
 from kindred.llm.personalize import personalize
 from kindred.pipeline.run import run_pipeline
-from kindred.recommend.evaluate import ablation
+from kindred.recommend.evaluate import compare, seed_sweep
 from kindred.recommend.recommender import Recommender
 from kindred.serve.service import RecommendationService
+from kindred.warehouse_io import read_entities, read_interactions
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,7 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     rec = sub.add_parser("recommend", help="print top-k recommendations for a user")
     rec.add_argument("--user", type=int, default=0)
     rec.add_argument("-k", type=int, default=10)
-    sub.add_parser("eval", help="run the leave-last-out ablation (graph on vs off)")
+    evl = sub.add_parser("eval", help="leave-last-out: two baselines, graph off, graph on")
+    evl.add_argument(
+        "--seeds", type=int, default=0, help="also pool this many generated worlds (synthetic only)"
+    )
     exp = sub.add_parser("explain", help="grounded, LLM-phrased recommendations for a user")
     exp.add_argument("--user", type=int, default=0)
     exp.add_argument("-k", type=int, default=6)
@@ -68,16 +73,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "eval":
         run_pipeline(settings)
-        print("leave-last-out ablation:")
-        header = f"  {'variant':10s} {'users':>6s} {'recall@k':>9s} {'ndcg@k':>8s} "
-        header += f"{'coverage':>9s} {'diversity':>10s}"
-        print(header)
-        for row in ablation(settings.warehouse_path):
-            print(
-                f"  {row.variant:10s} {row.users_evaluated:>6d} "
-                f"{row.recall_at_k:>9.4f} {row.ndcg_at_k:>8.4f} "
-                f"{row.coverage:>9.4f} {row.diversity:>10.4f}"
-            )
+        _print_eval(settings.warehouse_path)
+        if args.seeds > 0:
+            _print_sweep(args.seeds)
         return 0
 
     if args.command == "explain":
@@ -115,7 +113,10 @@ def main(argv: list[str] | None = None) -> int:
         print("faithfulness judgment:")
         print(f"  items evaluated        {report.n:>8d}")
         print(f"  faithfulness rate      {report.faithfulness_rate:>8.4f}")
-        print(f"  kappa vs oracle        {report.kappa_vs_oracle:>8.4f}")
+        if report.kappa_vs_oracle is None:
+            print("  kappa vs oracle        undefined (every item got the same label)")
+        else:
+            print(f"  kappa vs oracle        {report.kappa_vs_oracle:>8.4f}")
         return 0
 
     if args.command == "benchmark":
@@ -130,6 +131,32 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     return 1
+
+
+def _print_eval(warehouse_path: Path) -> None:
+    rows = compare(read_interactions(warehouse_path), read_entities(warehouse_path))
+    print("leave-last-out, one held-out item per user:")
+    header = f"  {'variant':10s} {'users':>6s} {'hits':>5s} {'recall@k':>9s} {'ndcg@k':>8s} "
+    header += f"{'coverage':>9s} {'diversity':>10s}"
+    print(header)
+    for row in rows:
+        print(
+            f"  {row.variant:10s} {row.users_evaluated:>6d} {row.hits:>5d} "
+            f"{row.recall_at_k:>9.4f} {row.ndcg_at_k:>8.4f} "
+            f"{row.coverage:>9.4f} {row.diversity:>10.4f}"
+        )
+    print(f"  held-out items that no variant can reach: {rows[0].unreachable}")
+
+
+def _print_sweep(n_seeds: int) -> None:
+    sweep = seed_sweep(n_seeds)
+    print(f"\npooled over {sweep.seeds} generated worlds, {sweep.users} test users:")
+    for name, recall in sweep.recall.items():
+        print(f"  {name:10s} recall@k {recall:.4f}")
+    print(
+        f"  graph on vs off: better in {sweep.graph_better}, "
+        f"same in {sweep.graph_same}, worse in {sweep.graph_worse}"
+    )
 
 
 def _p50(values: list[float]) -> float:

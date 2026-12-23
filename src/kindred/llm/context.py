@@ -1,22 +1,22 @@
 """Grounded retrieval context.
 
 Assembles the *evidence* an LLM is allowed to speak about for one user: the
-recommender's ranked whitelist, each item annotated with a concrete reason drawn
-from the taste graph (a shared creator/genre bridge) or, failing that, the
-collaborative signal. This is the "R" in RAG — the model phrases these facts, it
+recommender's ranked whitelist, each item annotated with a concrete reason: a
+shared creator/genre bridge when the taste graph added to that item's score, or
+otherwise the collaborative signal. This is the "R" in RAG — the model phrases these facts, it
 does not source them.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import networkx as nx
 
 from kindred.graph.build import build_taste_graph
 from kindred.graph.related import related_items
-from kindred.recommend.recommender import Recommender
+from kindred.recommend.recommender import RELATED_PER_SEED, Recommender
 from kindred.warehouse_io import read_entities
 
 
@@ -32,6 +32,11 @@ class Evidence:
 class GroundedContext:
     user_id: int
     evidence: list[Evidence]
+    # Every catalogue title, so the gate can spot a blurb that talks about an
+    # item other than its own.
+    title_of: dict[int, str] = field(default_factory=dict)
+    # Standing preferences from a chat, e.g. "boost:noir". Empty for user requests.
+    preferences: tuple[str, ...] = ()
 
     @property
     def allowed_ids(self) -> set[int]:
@@ -76,7 +81,7 @@ def build_context_from_deps(deps: RecoDeps, user_id: int, *, k: int = 8) -> Grou
     reason_of: dict[int, str] = {}
     for seed in recommender.top_items_for(user_id):
         try:
-            for rel in related_items(graph, seed, limit=15):
+            for rel in related_items(graph, seed, limit=RELATED_PER_SEED):
                 reason_of.setdefault(rel.entity_id, rel.reason)
         except KeyError:
             continue
@@ -84,8 +89,13 @@ def build_context_from_deps(deps: RecoDeps, user_id: int, *, k: int = 8) -> Grou
     collaborative_reason = "matches your latent taste profile (collaborative signal)"
     evidence: list[Evidence] = []
     for cand in candidates:
-        # Prefer a concrete graph bridge; fall back to the collaborative signal.
-        reason = reason_of.get(cand.entity_id, collaborative_reason)
+        # Cite a graph bridge only if the graph added to this item's score;
+        # otherwise the link would be true but not a reason for the pick.
+        reason = (
+            reason_of.get(cand.entity_id, collaborative_reason)
+            if cand.graph_score > 0
+            else collaborative_reason
+        )
         evidence.append(
             Evidence(
                 entity_id=cand.entity_id,
@@ -94,4 +104,4 @@ def build_context_from_deps(deps: RecoDeps, user_id: int, *, k: int = 8) -> Grou
                 reason=reason,
             )
         )
-    return GroundedContext(user_id=user_id, evidence=evidence)
+    return GroundedContext(user_id=user_id, evidence=evidence, title_of=title_of)

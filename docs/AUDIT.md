@@ -172,7 +172,98 @@ mypy --strict clean, ~92% coverage, no warnings.
 
 ---
 
-# Summary across three passes
+# Fourth pass
+
+Focused on two questions the first three passes did not ask: "what would a perfect
+model score?" and "does the headline survive other seeds and real data?"
+
+### H2 — 29 of 47 held-out items could not be recommended  *(fixed)*
+The generator lets a user rate an item twice. When the held-out rating was a repeat,
+the first one stayed in train, and the recommender skips everything in the user's
+history. So recall could not pass 18/47 = 0.38. L3 had looked for held-out items
+that were *missing* from train and found 0. These were present, in the same user's
+history, so that check passed over them. *Fix:* the split uses first exposures only. The seed-1729 test set goes
+from 47 to 29 users and recall from 0.2766 to 0.8276, so old and new numbers must not
+be compared.
+
+### M4 — No strong baseline  *(fixed)*
+Popularity was the only baseline, and no command printed it. "Popular items in the
+user's most-rated genre" beats the model on the synthetic data. *Fix:* `kindred
+eval` prints both, and `--seeds` pools many worlds.
+
+### M5 — Results depended on the processor  *(fixed)*
+Ratings and timestamps tie, and pandas' default sort does not keep tied rows in order.
+The same commit printed NDCG 0.1637 or 0.1594. *Fix:* every sort has a tie-break.
+
+### M6 — One request was quadratic in the catalogue  *(fixed)*
+`list.index` ran once per item. On MovieLens small one call took over a second on
+one test machine.
+*Fix:* all items are scored in one matrix product; the median is now about 50 ms.
+
+### M7 — Ties hid the other domains, and reasons were not always causes  *(fixed)*
+Related items mostly tie on one shared link, and the lower id won, which is always a
+film. *Fix:* other domains win ties. Also, a reason such as "shares genre:noir" could
+be shown for an item that got no points from the graph; it is now shown only when
+the graph added to the score. The five seed items are distinct, the weakest graph
+link no longer scales to 0, and the `via` label compares weighted scores.
+
+### B4 — Gate: raw errors, empty answers and wrong titles  *(fixed)*
+`Infinity`, `1e999`, a 5,000-digit id and deep nesting raised other error types;
+`3.9`, `true` and `"blurb": null` passed; an empty list passed; and a blurb could
+name a different item. *Fix:* strict types, every whitelisted item must be present,
+and titles of other catalogue items are refused. A title that is not in the
+catalogue still cannot be spotted.
+
+### B5 — A rejected answer became an HTTP 500  *(fixed)*
+Nobody caught `GroundingError`. *Fix:* retry once, then the template. The chat shares
+the same function. Its tool retry also only caught an error that a test hook raised;
+it now catches and logs real ones.
+
+### A4 — Chat: mixed sentences, phones and new chats  *(fixed)*
+
+| input | before | after |
+|-------|--------|-------|
+| "more noir but less comedy" | mutes both | boosts noir, mutes comedy |
+| "I don’t like noir" (curly apostrophe) | boosts noir | mutes noir |
+| "no, I love jazz" | mutes jazz | boosts jazz |
+| "I never want noir" | nothing | mutes noir |
+| "more noir" in a new chat | no noir among the picks | five noir picks |
+| "less jazz", "less comedy", "less electronic", "less ambient" | 0 picks | 5 picks |
+
+*Fix:* `llm/intent.py` reads one clause at a time, and the whole catalogue is ranked
+instead of the 25 most popular items. An opposite pin is removed when the user
+changes their mind, and pins are now part of the prompt.
+
+### C3 — Pipeline: silent fallbacks  *(fixed)*
+A misspelt `KINDRED_SOURCE`, or `movielens` without `KINDRED_DATA_DIR`, gave synthetic
+data with no message; the Airflow DAG always did. The quality gate did not check
+`domain`. Half-star MovieLens ratings became 1.0. Partition file names were random,
+so "byte-stable" was true of the contents only. *Fix:* all five.
+
+### L5 — Kappa of 1.0 on one-sided labels  *(fixed)*
+With every item labelled `grounded`, kappa is undefined. It is now reported as such.
+
+### L6 — Statements in the docs that were not true  *(fixed)*
+Vector search and an LLM in the first line of the README (neither is connected),
+19 and 57 tests, ~97% coverage, an "upcoming" eval harness, tables that "the graph
+and the recommender both consume" (they do not), an unused PySpark dependency.
+
+## Still open
+
+- No real language model has been connected, so the gate has only met bad answers
+  written by hand.
+- The synthetic data is too easy: taste equals one genre.
+- Vector search is not used, and its default setting (12 planes) finds about 3% of
+  true neighbours on the real item vectors. Fewer planes find more: 4 find 28%.
+- The service does not reload data without a restart.
+
+## Net (fourth pass)
+
+Suite: 126 tests, ruff + mypy --strict clean, ~95% coverage.
+
+---
+
+# Summary across the first three passes
 
 | id | severity | area | status |
 |----|----------|------|--------|
@@ -192,3 +283,6 @@ mypy --strict clean, ~92% coverage, no warnings.
 Twelve items surfaced; ten fixed with regression tests, two documented as honest
 limitations. Verified non-bluffs: parquet byte-stability, CF beats popularity
 5.5×, honest train/test split, instantiation-time config reads.
+
+The fourth pass revised two of these: the split held out items the recommender could
+not return (H2), and shard *names* were random until C3.

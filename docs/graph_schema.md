@@ -35,5 +35,6 @@ result from `related.py` carries the bridge it traversed (e.g. `shares genre:noi
 ## Queries
 
 - `related_items(graph, entity_id, cross_domain_only=?, limit=?)` — items two
-  hops from a source, ranked by number of shared bridges, each annotated with the
-  reason it was surfaced. These become the LLM's grounding tools in Phase 4.
+  hops from a source, ranked by number of shared bridges, then items from another
+  domain, then id. Each carries the reason it was surfaced. These are the grounding
+  evidence for the LLM layer.

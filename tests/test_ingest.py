@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from kindred.config import Settings
 from kindred.data.ingest import load_canonical_csv, load_movielens, load_sources
 from kindred.data.schema import ENTITY_COLUMNS, INTERACTION_COLUMNS
 from kindred.pipeline import quality
@@ -11,8 +14,29 @@ from kindred.pipeline import quality
 
 def test_load_sources_defaults_to_synthetic(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.delenv("KINDRED_SOURCE", raising=False)
-    src = load_sources(seed=1729)
+    src = load_sources(Settings.from_env())
     assert len(src.entities) == 180  # three synthetic domains
+
+
+def test_unknown_source_stops_the_run(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # A typo must not silently produce synthetic data.
+    monkeypatch.setenv("KINDRED_SOURCE", "movielnes")
+    with pytest.raises(ValueError, match="movielnes"):
+        load_sources(Settings.from_env())
+
+
+def test_file_source_needs_an_existing_folder(  # type: ignore[no-untyped-def]
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("KINDRED_SOURCE", "MovieLens")
+    monkeypatch.delenv("KINDRED_DATA_DIR", raising=False)
+    with pytest.raises(ValueError, match="KINDRED_DATA_DIR"):
+        load_sources(Settings.from_env())
+    monkeypatch.setenv("KINDRED_DATA_DIR", str(tmp_path / "missing"))
+    with pytest.raises(FileNotFoundError, match="not a folder"):
+        load_sources(Settings.from_env())
+    monkeypatch.setenv("KINDRED_DATA_DIR", str(_write_movielens(tmp_path)))
+    assert len(load_sources(Settings.from_env()).entities) == 3
 
 
 def _write_movielens(tmp_path: Path) -> Path:
@@ -27,6 +51,7 @@ def _write_movielens(tmp_path: Path) -> Path:
         "1,1,4.0,964982703\n"
         "1,2,5.0,964982931\n"
         "2,1,3.5,964982224\n"
+        "2,3,0.5,964982225\n"  # half stars go down to 0.5
         "2,99,2.0,964982224\n"  # dangling movie -> must be dropped
     )
     return tmp_path
@@ -42,6 +67,8 @@ def test_movielens_maps_to_canonical(tmp_path: Path) -> None:
     assert row["genre"] == "adventure"
     # The dangling movieId=99 interaction was dropped (referential integrity).
     assert 99 not in set(src.interactions["entity_id"])
+    # Ratings arrive unchanged: 0.5 is not rounded up to 1.0.
+    assert src.interactions["rating"].min() == 0.5
     # And the result passes the same quality gates as any other source.
     quality.validate_entities(src.entities)
     quality.validate_interactions(src.interactions, src.entities, src.users)

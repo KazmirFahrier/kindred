@@ -61,8 +61,8 @@ def test_api_unknown_user_is_not_500(settings: Settings, pipeline_result: object
 def test_gate_dedups_repeated_ids() -> None:
     # A model repeating an id must not double-surface the item (A3).
     raw = json.dumps({"picks": [{"entity_id": 3, "blurb": "a"}, {"entity_id": 3, "blurb": "b"}]})
-    out = parse_and_gate(raw, allowed_ids={3, 4})
-    assert [e.entity_id for e in out] == [3]
+    out = parse_and_gate(raw, allowed_ids={3})
+    assert [(e.entity_id, e.blurb) for e in out] == [(3, "a")]
 
 
 def test_gate_wraps_malformed_entity_id_as_grounding_error() -> None:

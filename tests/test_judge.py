@@ -18,10 +18,15 @@ from kindred.llm.personalize import ExplainedRecommendation, personalize
 def test_cohens_kappa_hand_values() -> None:
     # Perfect agreement.
     assert cohens_kappa(["g", "u", "g"], ["g", "u", "g"]) == 1.0
-    # Total disagreement on a balanced 2-class split -> negative kappa.
-    assert cohens_kappa(["g", "u"], ["u", "g"]) < 0.0
-    # Single identical category is defined as perfect agreement.
-    assert cohens_kappa(["g", "g"], ["g", "g"]) == 1.0
+    # Total disagreement on a balanced 2-class split: (0 - 0.5) / (1 - 0.5).
+    assert cohens_kappa(["g", "u"], ["u", "g"]) == -1.0
+
+
+def test_cohens_kappa_is_undefined_for_a_single_label() -> None:
+    # Both raters always say "g": chance alone explains the agreement, so 1.0
+    # would look like a result and is not one.
+    assert cohens_kappa(["g", "g"], ["g", "g"]) is None
+    assert cohens_kappa([], []) is None
 
 
 def test_oracle_detects_faithful_and_unfaithful() -> None:
@@ -29,12 +34,12 @@ def test_oracle_detects_faithful_and_unfaithful() -> None:
     assert oracle_verdict("shares genre:noir", "a sunny romcom") == "ungrounded"
 
 
-def test_judge_agrees_with_oracle(settings: Settings, pipeline_result: object) -> None:
+def test_template_blurbs_are_grounded(settings: Settings, pipeline_result: object) -> None:
     recs = personalize(settings.warehouse_path, 0, k=6)
     report = FaithfulnessJudge(OracleJudgeClient()).judge(recs)
     assert report.n == len(recs)
-    assert report.kappa_vs_oracle == 1.0  # oracle-mirroring judge fully agrees
-    assert report.faithfulness_rate == 1.0  # TemplateClient blurbs are grounded
+    assert report.faithfulness_rate == 1.0  # TemplateClient copies the reason in
+    assert report.kappa_vs_oracle is None  # one label only, so kappa says nothing
 
 
 def test_mutation_unfaithful_blurb_is_caught() -> None:
@@ -55,5 +60,5 @@ def test_mutation_unfaithful_blurb_is_caught() -> None:
     client = ScriptedClient([json.dumps({"verdicts": verdicts})])
     report = FaithfulnessJudge(client).judge(recs)
     # Judge said both grounded; oracle says item 2 is ungrounded -> disagreement,
-    # so kappa drops below 1 and the discrepancy is visible.
-    assert report.kappa_vs_oracle < 1.0
+    # so kappa drops to 0 (no better than chance) and the discrepancy is visible.
+    assert report.kappa_vs_oracle == 0.0

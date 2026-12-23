@@ -17,10 +17,13 @@ from typing import Any
 from kindred.config import Settings
 from kindred.serve.service import RecommendationService
 
+# The most items one request may ask for. More is refused with a 422.
+MAX_K = 100
+
 
 def create_app(warehouse_path: Path | None = None) -> Any:
     """Construct the FastAPI app with a warmed service cache."""
-    from fastapi import FastAPI  # local import keeps the dependency optional
+    from fastapi import FastAPI, Query  # local import keeps the dependency optional
 
     path = warehouse_path or Settings.from_env().warehouse_path
     service = RecommendationService.build(path)
@@ -31,7 +34,7 @@ def create_app(warehouse_path: Path | None = None) -> Any:
         return service.health()
 
     @app.get("/recommend/{user_id}")
-    def recommend(user_id: int, k: int = 10) -> dict[str, object]:
+    def recommend(user_id: int, k: int = Query(10, ge=1, le=MAX_K)) -> dict[str, object]:
         result = service.recommend(user_id, k=k)
         return {
             "latency_ms": result.latency_ms,
@@ -43,7 +46,7 @@ def create_app(warehouse_path: Path | None = None) -> Any:
         }
 
     @app.get("/explain/{user_id}")
-    def explain(user_id: int, k: int = 6) -> dict[str, object]:
+    def explain(user_id: int, k: int = Query(6, ge=1, le=MAX_K)) -> dict[str, object]:
         result = service.explain(user_id, k=k)
         return {
             "latency_ms": result.latency_ms,

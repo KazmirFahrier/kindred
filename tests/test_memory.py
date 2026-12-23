@@ -30,3 +30,4 @@ def test_render_includes_pins() -> None:
     rendered = mem.render()
     assert "boost:jazz" in rendered
     assert "hello" in rendered
+    assert mem.preferences() == ("boost:jazz",)

@@ -40,6 +40,16 @@ def test_orphan_interaction_rejected() -> None:
         quality.validate_interactions(broken, s.entities, s.users)
 
 
+def test_unknown_domain_rejected() -> None:
+    s = generate_sources(seed=1729)
+    broken = s.entities.copy()
+    broken.loc[0, "domain"] = "game"
+    with pytest.raises(quality.DataQualityError, match="unknown domain"):
+        quality.validate_entities(broken)
+    broken.loc[0, "domain"] = " Film "  # cleaned up later, so not an error
+    quality.validate_entities(broken)
+
+
 def test_duplicate_entity_id_rejected() -> None:
     s = generate_sources(seed=1729)
     dup = pd.concat([s.entities, s.entities.iloc[[0]]], ignore_index=True)

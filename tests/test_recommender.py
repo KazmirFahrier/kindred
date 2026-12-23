@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import pandas as pd
+
 from kindred.config import Settings
-from kindred.recommend.evaluate import ablation, evaluate
+from kindred.data.synthetic import generate_sources
+from kindred.graph.build import build_taste_graph_from_entities
+from kindred.pipeline.etl import clean_entities
+from kindred.recommend.evaluate import _leave_last_out, ablation, compare, evaluate, seed_sweep
 from kindred.recommend.recommender import Recommender
+from kindred.warehouse_io import read_interactions
 
 
 def test_recommend_excludes_seen_and_ranks(settings: Settings, pipeline_result: object) -> None:
@@ -44,3 +50,60 @@ def test_eval_metrics_in_range(settings: Settings, pipeline_result: object) -> N
     assert 0.0 <= result.ndcg_at_k <= 1.0
     assert 0.0 <= result.coverage <= 1.0
     assert 0.0 <= result.diversity <= 1.0
+
+
+def test_held_out_items_are_never_in_the_users_history(
+    settings: Settings, pipeline_result: object
+) -> None:
+    # The recommender skips items the user has rated, so a held-out item that is
+    # also in their history could never be a hit.
+    train, test = _leave_last_out(read_interactions(settings.warehouse_path))
+    seen = train.groupby("user_id")["entity_id"].agg(set)
+    assert test
+    assert all(item not in seen[user] for user, item in test.items())
+
+
+def test_split_does_not_depend_on_row_order() -> None:
+    s = generate_sources(seed=1729)
+    tied = s.interactions.assign(ts=s.interactions["ts"] // 50_000)  # many equal times
+    shuffled = tied.sample(frac=1.0, random_state=0).reset_index(drop=True)
+    assert _leave_last_out(tied)[1] == _leave_last_out(shuffled)[1]
+
+
+def test_seeds_are_distinct_and_ties_are_ordered() -> None:
+    entities = pd.DataFrame(
+        {
+            "entity_id": range(8),
+            "domain": "film",
+            "title": [f"t{i}" for i in range(8)],
+            "creator": "c",
+            "genre": "g",
+        }
+    )
+    ratings = pd.DataFrame(
+        {
+            "user_id": 0,
+            "entity_id": [7, 7, 6, 5, 4, 3, 2],
+            "rating": [5.0, 5.0, 4.0, 4.0, 4.0, 4.0, 4.0],
+            "ts": range(7),
+        }
+    )
+    graph = build_taste_graph_from_entities(entities)
+    rec = Recommender.build_from_frames(ratings, entities, graph=graph)
+    assert rec.top_items_for(0) == [7, 2, 3, 4, 5]
+
+
+def test_compare_reports_baselines_on_the_same_split() -> None:
+    s = generate_sources(seed=1729)
+    rows = compare(s.interactions, clean_entities(s.entities))
+    assert [r.variant for r in rows] == ["popular", "top_genre", "graph_off", "graph_on"]
+    assert len({r.users_evaluated for r in rows}) == 1
+    popular, _, graph_off, graph_on = rows
+    assert min(graph_off.hits, graph_on.hits) > popular.hits
+    assert all(r.unreachable == 0 for r in rows)
+
+
+def test_seed_sweep_counts_every_world() -> None:
+    sweep = seed_sweep(3)
+    assert sweep.graph_better + sweep.graph_same + sweep.graph_worse == sweep.seeds == 3
+    assert set(sweep.recall) == {"popular", "top_genre", "graph_off", "graph_on"}

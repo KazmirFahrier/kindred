@@ -26,6 +26,8 @@ class Settings:
     lake_root: Path
     warehouse_path: Path
     seed: int
+    source: str = "synthetic"  # "synthetic" | "csv" | "movielens"
+    data_dir: Path | None = None  # where the csv and movielens files are
 
     @classmethod
     def from_env(cls, root: Path | None = None) -> Settings:
@@ -34,7 +36,14 @@ class Settings:
         lake = Path(os.getenv("KINDRED_LAKE", str(base / "lake")))
         warehouse = Path(os.getenv("KINDRED_WAREHOUSE", str(base / "warehouse" / "kindred.duckdb")))
         seed = int(os.getenv("KINDRED_SEED", "1729"))
-        return cls(lake_root=lake, warehouse_path=warehouse, seed=seed)
+        data_dir = os.getenv("KINDRED_DATA_DIR")
+        return cls(
+            lake_root=lake,
+            warehouse_path=warehouse,
+            seed=seed,
+            source=os.getenv("KINDRED_SOURCE", "synthetic").strip().lower(),
+            data_dir=Path(data_dir) if data_dir else None,
+        )
 
     def ensure_dirs(self) -> None:
         self.lake_root.mkdir(parents=True, exist_ok=True)
