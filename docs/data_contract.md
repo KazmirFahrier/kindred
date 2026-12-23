@@ -10,7 +10,7 @@ One row per work across all three domains.
 | column | type | rules |
 |--------|------|-------|
 | `entity_id` | int | unique, non-null |
-| `domain` | str | one of `film`, `music`, `book` |
+| `domain` | str | one of `film`, `music`, `book` (checked, ignoring case and spaces) |
 | `title` | str | non-null |
 | `creator` | str | non-null; may be shared across domains (cross-domain resolution) |
 | `year` | int | non-null |
@@ -31,7 +31,7 @@ One row per user–item rating event.
 |--------|------|-------|
 | `user_id` | int | must exist in `users` (referential integrity) |
 | `entity_id` | int | must exist in `entities` (referential integrity) |
-| `rating` | float | in `[1.0, 5.0]` |
+| `rating` | float | in `[0.5, 5.0]`; MovieLens uses half stars, kept as they are |
 | `ts` | int | unix seconds |
 
 ## Derived tables
@@ -41,7 +41,7 @@ One row per user–item rating event.
 
 ### `user_genre_affinity`
 `interactions ⋈ entities` then `groupby(user_id, genre) -> affinity, support`.
-The conformed table consumed by both the graph and the recommender.
+For analysts: the graph reads `entities` and the recommender reads `interactions`.
 
 ## Warehouse view
 

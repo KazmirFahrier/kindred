@@ -3,56 +3,88 @@
 Reproduce with:
 
 ```bash
-kindred eval
+kindred eval                # one world, seed 1729
+kindred eval --seeds 300    # the same, pooled over 300 generated worlds
 ```
 
 ## Protocol
 
-**Leave-last-out.** For each user, the most recent (`ts`) interaction with a
-rating ≥ 4.0 is held out as the single relevant test item. The recommender is
-trained on *everything else* and asked to rank the held-out item back into its
-top-k. Training on a strict subset is deliberate: scoring on data the model saw
-would measure memorisation, not recommendation.
+**Leave-last-out over first exposures.** For each user, keep the first time they
+meet each item. The last of those is held out as the single relevant test item, if
+its rating is ≥ 4.0. The recommender is trained on everything else and asked to
+rank the held-out item back into its top-k.
 
-`k = 10`, seed `1729`, synthetic sources (`generate_sources`). Numbers are stable
-across runs because every upstream stage is deterministic.
+First exposures matter, because the recommender never returns an item the user has
+already rated. The synthetic generator lets a user rate the same item again, and
+an earlier version of this report held out such repeats: 29 of its 47 test items
+sat in the user's own history and could not be a hit. The best possible recall was
+0.38, and nothing said so. See `AUDIT.md`, fourth pass, H2.
 
-**Caveat (AUDIT.md L3):** recall is a lower bound. A held-out item that appears
-nowhere in train is absent from the factorization and structurally
-unrecommendable. On this seed there are **0** such items, so the numbers below are
-valid; on sparser real data a production eval should report that count alongside
-recall.
+`k = 10`, seed `1729`, synthetic sources (`generate_sources`). Every sort has a
+tie-break, so the numbers are the same on every machine.
 
-## Baseline — does the model beat "just recommend popular items"?
+`kindred eval` also prints how many held-out items appear nowhere in train, since no
+variant can return those. On this seed there are **0**. On MovieLens small there
+are 12 of 363.
 
-| model | recall@10 | ndcg@10 |
-|-------|----------:|--------:|
-| naive most-popular | 0.0426 | 0.0295 |
-| hybrid (graph off) | 0.2340 | 0.1353 |
-| hybrid (graph on) | **0.2766** | **0.1637** |
+## One world (seed 1729, 29 test users)
 
-Collaborative filtering beats a pure-popularity baseline by **5.5×** on recall —
-the recommender learns real preference structure, it is not popularity in
-disguise. Reproduce the baseline row alongside `kindred eval`.
+| variant | hits | recall@10 | ndcg@10 | coverage | diversity |
+|---------|-----:|----------:|--------:|---------:|----------:|
+| popular: most popular unseen items | 5 | 0.1724 | 0.0716 | 0.1000 | 0.2989 |
+| top_genre: popular items in the user's most-rated genre | 28 | 0.9655 | 0.6625 | 0.5278 | 0.1658 |
+| graph_off: CF + popularity | 19 | 0.6552 | 0.4887 | 0.6667 | 0.6360 |
+| graph_on: CF + popularity + graph | 24 | 0.8276 | 0.5433 | 0.7167 | 0.5402 |
 
-## Ablation — taste graph on vs. off
+With 29 users, one user is worth 3.4 points of recall. Read this table as an
+example, and the next one as the result.
 
-Identical splits; the only difference is whether graph signals contribute to
-ranking.
+## 300 worlds (seeds 0 to 299, 8,402 test users)
 
-| variant | users | recall@10 | ndcg@10 | coverage | diversity |
-|---------|------:|----------:|--------:|---------:|----------:|
-| graph_on  | 47 | **0.2766** | **0.1637** | 0.8111 | 0.5957 |
-| graph_off | 47 | 0.2340 | 0.1353 | 0.8056 | 0.6147 |
+| variant | recall@10 |
+|---------|----------:|
+| popular | 0.0877 |
+| top_genre | 0.8928 |
+| graph_off | 0.6711 |
+| graph_on | 0.7842 |
 
-**Result:** adding the taste graph improves recall@10 by **+18.2%** relative
-(0.2340 → 0.2766) and NDCG@10 by **+21.0%** relative (0.1353 → 0.1637). The
-graph's contribution is a *measured delta on held-out data*, not an assertion —
-which is the point of shipping the ablation rather than a single number.
+The graph helped in 275 worlds, made no difference in 16 and hurt in 9.
 
-Coverage stays high (~0.81 of the catalogue appears across recommendation lists)
-and intra-list diversity stays ~0.6, i.e. roughly 60% of adjacent recommended
-pairs cross domains — the cross-domain behaviour the project is built to produce.
+**What this shows.** On this data generator the taste graph's contribution is real
+and repeatable, about +0.11 recall.
+
+**What it does not show.** The generator gives each user one favourite genre and
+draws 70% of their ratings from it, so a one-line genre rule beats the model. The
+model recovers most of the structure that was put into the data. That is a check
+that the system works, not evidence about real people's taste.
+
+## Real ratings: MovieLens small
+
+```bash
+KINDRED_SOURCE=movielens KINDRED_DATA_DIR=./ml-latest-small \
+KINDRED_ROOT=/tmp/kindred-ml kindred eval
+```
+
+610 users, 9,742 films, 100,836 ratings, 363 test users:
+
+| variant | hits | recall@10 | ndcg@10 |
+|---------|-----:|----------:|--------:|
+| popular | 24 | 0.0661 | 0.0307 |
+| top_genre | 16 | 0.0441 | 0.0216 |
+| graph_off | 33 | 0.0909 | 0.0467 |
+| graph_on | 29 | 0.0799 | 0.0385 |
+
+Collaborative filtering beats both rules, and the graph does **not** help. It has no
+fair chance here: MovieLens has no creators, so the creator is filled in from the
+genre and both links say the same thing, and there is only one domain. The next
+real test needs real directors or authors, or a dataset with more than one domain.
+
+## Diversity
+
+Diversity is the share of neighbouring pairs in a list that are from different
+domains. Ten random items from three equal domains would score about 0.67. The
+graph makes lists slightly *less* mixed (0.54 against 0.64 on seed 1729), because it
+pulls toward the user's favourite genre.
 
 ## Metric definitions
 
@@ -68,42 +100,42 @@ hand-computed values in `tests/test_metrics.py`.
 
 Reproduce with `kindred judge`. Each recommendation's blurb is judged
 `grounded`/`ungrounded` against its supplied reason. A deterministic **oracle**
-provides ground truth, and **Cohen's kappa** scores the judge against the oracle
-so the judge itself is validated rather than trusted blindly.
+provides ground truth, and **Cohen's kappa** scores the judge against the oracle.
 
 | metric | value |
 |--------|------:|
 | items evaluated | 6 |
 | faithfulness rate | 1.0000 |
-| kappa vs oracle | 1.0000 |
+| kappa vs oracle | undefined |
 
-`kappa = 1.0` here because the default judge mirrors the oracle; a real
-LLM judge would score < 1.0, and `tests/test_judge.py` includes a mutation case
-where an unfaithful blurb drops kappa below 1.0 — proving the metric measures
-faithfulness rather than rubber-stamping. (This closes the campaign-copilot
-defect where `cohens_kappa` was reported but never implemented.)
-
-**Caveat (AUDIT.md M1):** `faithfulness_rate = 1.0000` is *tautological* with the
-default `TemplateClient`, which embeds the grounded reason verbatim in every
-blurb — so the oracle can only ever return `grounded`. This number becomes a real
-signal only when a non-deterministic LLM client is wired in; here it demonstrates
-the harness end-to-end, and the mutation test is what actually stresses the
-metric.
+**Neither value is a result yet.** The default `TemplateClient` copies the reason
+into every blurb, so the rate can only be 1.0. And since every label is `grounded`,
+kappa is undefined: chance alone explains the agreement. (It used to be printed as
+1.0.) The numbers become meaningful with a real model writing the blurbs, a real
+judge, and labelled examples of both kinds. `tests/test_judge.py` shows the metric
+reacting: an unfaithful blurb that the judge misses takes kappa to 0.
 
 ## Serving latency
 
-Reproduce with `kindred benchmark`. The service caches SVD factors, the graph,
-and entity maps once, so per-request work is scoring only.
+Reproduce with `kindred benchmark`. The service caches the SVD factors, the graph
+and the entity maps, so per-request work is scoring only. Times depend on the
+machine; these are from a four-core cloud machine, without a language model.
 
-| endpoint | p50 | max | budget |
-|----------|----:|----:|-------:|
-| recommend | ~0.6 ms | ~0.7 ms | 150 ms |
-| explain | ~0.8 ms | ~1.0 ms | 150 ms |
+| data | endpoint | p50 | max | budget |
+|------|----------|----:|----:|-------:|
+| synthetic, 180 items | recommend | 1.1 ms | 1.6 ms | 150 ms |
+| synthetic, 180 items | explain | 1.6 ms | 2.0 ms | 150 ms |
+| MovieLens small, 9,724 rated films | recommend | 53 ms | 163 ms | 150 ms |
+| MovieLens small, 9,724 rated films | explain | 123 ms | 244 ms | 150 ms |
+
+On MovieLens some requests still pass the budget. Most of that time is the walk
+through the graph, which `explain` does twice.
 
 ## Guardrails
 
 - The eval trains via `Recommender.build_from_frames` on the train split only;
   the warehouse's full interactions never leak into training.
-- `tests/test_recommender.py::test_graph_on_beats_or_matches_graph_off` pins the
-  ablation direction so a regression that silently erases the graph's value
-  fails CI.
+- `test_held_out_items_are_never_in_the_users_history` keeps the ceiling from coming
+  back.
+- `test_graph_on_beats_or_matches_graph_off` pins the ablation direction on seed
+  1729, so a regression that silently erases the graph's value fails CI.
