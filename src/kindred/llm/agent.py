@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
 from typing import TypeVar
 
@@ -40,7 +41,7 @@ log = logging.getLogger(__name__)
 class TasteProfile:
     liked_items: set[int] = field(default_factory=set)
     disliked_items: set[int] = field(default_factory=set)
-    boosted_genres: set[str] = field(default_factory=set)
+    boosted_genres: list[str] = field(default_factory=list)  # latest request last
     muted_genres: set[str] = field(default_factory=set)
 
     def reset(self) -> None:
@@ -107,24 +108,34 @@ class TasteAgent:
 
     # ---- intent parsing ---------------------------------------------------
 
-    def _parse(self, turn: str) -> None:
+    def _parse(self, turn: str) -> list[str]:
+        """Update the profile. Returns the item ids that are not in the catalogue."""
+        unknown: list[str] = []
         if wants_reset(turn):
             self.profile.reset()
             self.memory.pinned.clear()
-            return
+            return unknown
+        known_items = {str(i): i for i in self._genre_of}
         for mention in parse_intent(turn, self._known_genres):
             if mention.kind == "genre":
                 self._set_genre(mention.value, liked=mention.liked)
+            elif mention.value in known_items:
+                self._set_item(known_items[mention.value], liked=mention.liked)
             else:
-                self._set_item(int(mention.value), liked=mention.liked)
+                unknown.append(mention.value)
+        return unknown
 
     def _set_genre(self, genre: str, *, liked: bool) -> None:
-        add, remove = self.profile.boosted_genres, self.profile.muted_genres
+        boosted, muted = self.profile.boosted_genres, self.profile.muted_genres
+        if genre in boosted:
+            boosted.remove(genre)
+        muted.discard(genre)
         pin, unpin = f"boost:{genre}", f"mute:{genre}"
-        if not liked:
-            add, remove, pin, unpin = remove, add, unpin, pin
-        add.add(genre)
-        remove.discard(genre)
+        if liked:
+            boosted.append(genre)
+        else:
+            muted.add(genre)
+            pin, unpin = unpin, pin
         self.memory.pin(pin, "true")
         self.memory.unpin(unpin)  # a changed mind replaces the old fact
 
@@ -173,7 +184,22 @@ class TasteAgent:
             boost = 0.5 if genre in self.profile.boosted_genres else 0.0
             scored.append((cand.score + boost, cand.entity_id))
         scored.sort(key=lambda kv: (-kv[0], kv[1]))
-        return [i for _, i in scored]
+        return self._take_turns([i for _, i in scored])
+
+    def _take_turns(self, ranked: list[int]) -> list[int]:
+        """Let the boosted genres take turns in their places, latest request first.
+
+        Every boost adds the same amount, so popularity decided between two boosted
+        genres: "more ambient" and then "more noir" gave five ambient picks. Items
+        outside the boosted genres keep their places.
+        """
+        queues = [
+            [i for i in ranked if self._genre_of.get(i) == genre]
+            for genre in reversed(self.profile.boosted_genres)
+        ]
+        turns = iter([i for row in zip_longest(*queues) for i in row if i is not None])
+        boosted = {i for queue in queues for i in queue}
+        return [next(turns) if i in boosted else i for i in ranked]
 
     def _reason_for(self, entity_id: int, graph_reasons: dict[int, str]) -> str:
         genre = self._genre_of.get(entity_id, "")
@@ -197,7 +223,7 @@ class TasteAgent:
 
     def handle(self, turn: str, *, k: int = 5) -> AgentReply:
         self.memory.add_turn("user", turn)
-        self._parse(turn)
+        unknown = self._parse(turn)
 
         empty: list[int] = []
         ids, degraded = self._with_recovery("candidates", self._candidate_ids, fallback=empty)
@@ -221,6 +247,7 @@ class TasteAgent:
 
         recs: list[ExplainedRecommendation] = []
         if evidence:
+            phrased = phrase(ctx, self._client)
             by_id = {e.entity_id: e for e in evidence}
             recs = [
                 ExplainedRecommendation(
@@ -229,11 +256,14 @@ class TasteAgent:
                     domain=by_id[x.entity_id].domain,
                     reason=by_id[x.entity_id].reason,
                     blurb=x.blurb,
+                    fallback=phrased.fallback,
                 )
-                for x in phrase(ctx, self._client)
+                for x in phrased.explanations
             ]
 
         message = self._summarize(len(recs), degraded)
+        if unknown:
+            message += f" I do not know item {', '.join(u[:20] for u in unknown[:3])}."
         self.memory.add_turn("agent", message)
         return AgentReply(message=message, recommendations=recs, degraded=degraded)
 

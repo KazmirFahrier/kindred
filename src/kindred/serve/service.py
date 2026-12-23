@@ -64,6 +64,10 @@ class RecommendationService:
             "budget_ms": self._budget_ms,
         }
 
+    def knows(self, user_id: int) -> bool:
+        """False for a user without ratings, who gets the popular items."""
+        return self._deps.recommender.knows(user_id)
+
     def recommend(self, user_id: int, *, k: int = 10) -> Timed[list[Candidate]]:
         return self._timed(lambda: self._deps.recommender.recommend(user_id, k=k))
 

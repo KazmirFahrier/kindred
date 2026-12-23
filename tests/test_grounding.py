@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from kindred.llm.grounding import GroundingError, parse_and_gate
+from kindred.llm.grounding import MAX_BLURB_CHARS, GroundingError, parse_and_gate
 
 
 def test_valid_grounded_output_passes() -> None:
@@ -78,14 +78,43 @@ def test_blurb_must_be_text(blurb: object) -> None:
         parse_and_gate(raw, allowed_ids={3})
 
 
-def test_blurb_may_not_name_another_catalogue_item() -> None:
-    titles = {3: "Alien 3", 4: "Alien", 5: "Heat"}
+_TITLES = {3: "Alien 3", 4: "Alien", 5: "Heat", 6: "The Big Sleep"}
 
-    def gate(blurb: str) -> list[int]:
-        raw = json.dumps({"picks": [{"entity_id": 3, "blurb": blurb}]})
-        return [e.entity_id for e in parse_and_gate(raw, {3}, title_of=titles)]
 
-    assert gate("Alien 3 is a dark one") == [3]  # its own title, which contains another
-    assert gate("Heated and tense") == [3]  # part of a word is not a title
+def _gate(entity_id: int, blurb: str) -> list[int]:
+    raw = json.dumps({"picks": [{"entity_id": entity_id, "blurb": blurb}]})
+    return [e.entity_id for e in parse_and_gate(raw, {entity_id}, title_of=_TITLES)]
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "blurb"),
+    [
+        (3, "Alien 3 is a dark one"),  # its own title, which contains another
+        (4, "Alien is a dark one"),
+        (3, "Heated and tense"),  # part of a word is not a title
+        (3, "Slow heat and long shadows"),  # an ordinary word, not the film "Heat"
+        (6, "The big sleep, a noir classic"),  # its own title in small letters
+    ],
+)
+def test_blurb_about_its_own_item_passes(entity_id: int, blurb: str) -> None:
+    assert _gate(entity_id, blurb) == [entity_id]
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "blurb"),
+    [
+        (3, "Skip this and watch Heat instead"),
+        (3, "Alien 3 is better than Alien"),
+        (4, "Darker than Alien 3"),  # the longer title is not its own title plus a number
+        (3, "for fans of the big sleep"),  # small letters
+    ],
+)
+def test_blurb_may_not_name_another_catalogue_item(entity_id: int, blurb: str) -> None:
     with pytest.raises(GroundingError, match="names another item"):
-        gate("Skip this and watch Heat instead")
+        _gate(entity_id, blurb)
+
+
+def test_long_blurb_rejected() -> None:
+    assert _gate(3, "x" * MAX_BLURB_CHARS) == [3]
+    with pytest.raises(GroundingError, match="longer than"):
+        _gate(3, "x" * (MAX_BLURB_CHARS + 1))

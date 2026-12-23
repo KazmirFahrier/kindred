@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from kindred.llm.intent import parse_intent, wants_reset
@@ -30,6 +32,25 @@ _GENRES = {"noir", "jazz", "comedy", "folk", "sci-fi", "rock and roll", "film no
         ("more film noir", "+film noir"),
         ("I like Sci-Fi!", "+sci-fi"),
         ("I'm not sure, maybe folk", ""),  # "not" was about something else
+        ("I don't hate noir", ""),
+        ("noir I don't hate", ""),
+        ("noir isn't bad", ""),
+        ("I wouldn't mind some noir", ""),
+        ("noir I don't like", "-noir"),
+        ("I don't like or love jazz", "-jazz"),
+        ("noir not comedy", "-comedy"),
+        ("not only noir but also jazz", "+noir +jazz"),
+        ("not just noir", ""),
+        ("I can't get enough noir", "+noir"),
+        ("anything but noir", "-noir"),
+        ("I'm tired of noir", "-noir"),
+        ("I used to hate jazz but now I love it", ""),
+        ("I used to love jazz, now more noir", "+noir"),
+        ("more noir than comedy", "+noir"),
+        ("I like jazz less than noir", "+jazz"),
+        ("I don't want noir, I want jazz", "-noir +jazz"),
+        ("I hate noir, play jazz", "-noir"),
+        ("I hate noir and also jazz", "-noir -jazz"),
         ("jazz", ""),
         ("show me something", ""),
     ],
@@ -39,6 +60,20 @@ def test_parse_intent(text: str, expected: str) -> None:
     assert got == expected
 
 
-def test_reset_is_a_whole_word() -> None:
-    assert wants_reset("Reset please")
-    assert not wants_reset("I like that preset")
+@pytest.mark.parametrize("text", ["Reset please", "I'm not happy, reset", "stop and reset"])
+def test_reset(text: str) -> None:
+    assert wants_reset(text)
+
+
+@pytest.mark.parametrize(
+    "text", ["I like that preset", "do not reset", "Don\u2019t reset", "please never reset"]
+)
+def test_not_a_reset(text: str) -> None:
+    assert not wants_reset(text)
+
+
+def test_a_very_long_message_is_read_quickly() -> None:
+    # The time used to grow with the square of the length: 35 s for this one.
+    start = time.perf_counter()
+    assert len(parse_intent("more noir " * 20_000, _GENRES)) == 20_000
+    assert time.perf_counter() - start < 5

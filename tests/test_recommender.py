@@ -93,6 +93,34 @@ def test_seeds_are_distinct_and_ties_are_ordered() -> None:
     assert rec.top_items_for(0) == [7, 2, 3, 4, 5]
 
 
+def _small_world(rows: list[tuple[int, float, int]], *, use_graph: bool = True) -> Recommender:
+    """One user, three films by one director, ratings as (entity_id, rating, ts)."""
+    entities = pd.DataFrame(
+        {
+            "entity_id": range(3),
+            "domain": "film",
+            "title": ["a", "b", "c"],
+            "creator": "c",
+            "genre": "g",
+        }
+    )
+    ratings = pd.DataFrame(rows, columns=["entity_id", "rating", "ts"]).assign(user_id=0)
+    graph = build_taste_graph_from_entities(entities)
+    return Recommender.build_from_frames(ratings, entities, graph=graph, use_graph=use_graph)
+
+
+def test_seeds_use_the_latest_rating() -> None:
+    # The factors already did. A film loved once and disliked later is no favourite.
+    rec = _small_world([(0, 5.0, 1), (1, 4.0, 2), (0, 1.0, 3)])
+    assert rec.top_items_for(0) == [1, 0]
+
+
+def test_only_the_graph_can_reach_an_unrated_item() -> None:
+    rows = [(0, 5.0, 1), (1, 4.0, 2)]  # nobody has rated item 2
+    assert [c.entity_id for c in _small_world(rows).recommend(0)] == [2]
+    assert _small_world(rows, use_graph=False).recommend(0) == []
+
+
 def test_compare_reports_baselines_on_the_same_split() -> None:
     s = generate_sources(seed=1729)
     rows = compare(s.interactions, clean_entities(s.entities))
@@ -100,7 +128,7 @@ def test_compare_reports_baselines_on_the_same_split() -> None:
     assert len({r.users_evaluated for r in rows}) == 1
     popular, _, graph_off, graph_on = rows
     assert min(graph_off.hits, graph_on.hits) > popular.hits
-    assert all(r.unreachable == 0 for r in rows)
+    assert all(r.not_in_train == 0 for r in rows)
 
 
 def test_seed_sweep_counts_every_world() -> None:

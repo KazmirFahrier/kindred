@@ -55,6 +55,8 @@ def test_fastapi_endpoints(settings: Settings, pipeline_result: object) -> None:
     body = rec.json()
     assert len(body["items"]) == 5
     assert "latency_ms" in body
+    assert body["known_user"] is True
+    assert client.get("/recommend/9999999").json()["known_user"] is False
 
     # k is capped: a request for the whole catalogue is refused, not served.
     for bad in (0, 101):
@@ -63,3 +65,4 @@ def test_fastapi_endpoints(settings: Settings, pipeline_result: object) -> None:
     exp = client.get("/explain/0", params={"k": 4})
     assert exp.status_code == 200
     assert all("blurb" in item for item in exp.json()["items"])
+    assert exp.json()["text_fallback"] is False

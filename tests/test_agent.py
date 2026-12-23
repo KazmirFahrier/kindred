@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 
 from kindred.config import Settings
@@ -137,3 +138,33 @@ def test_real_tool_error_degrades_instead_of_crashing(  # type: ignore[no-untype
     reply = agent.handle("more noir")
     assert reply.degraded is True
     assert caplog.text.count("index file is locked") >= 2  # logged, not hidden
+
+
+def test_second_boost_is_heard_too(settings: Settings, pipeline_result: object) -> None:
+    # Every boost added the same amount, so popularity decided between two of them:
+    # in 36 of the 110 ordered pairs nothing came from the genre asked for last.
+    agent = _agent(settings)
+    for first, second in itertools.permutations(sorted(agent._known_genres), 2):
+        agent.handle("reset")
+        agent.handle(f"more {first}", k=5)
+        reply = agent.handle(f"more {second}", k=5)
+        genres = [agent._genre_of[r.entity_id] for r in reply.recommendations]
+        assert genres[0] == second  # the latest request leads
+        assert set(genres) == {first, second}
+
+
+def test_unknown_item_is_reported_and_not_pinned(
+    settings: Settings, pipeline_result: object
+) -> None:
+    agent = _agent(settings)
+    reply = agent.handle("I like item:1 and item:99999")
+    assert set(agent.memory.pinned) == {"like:item:1"}
+    assert "I do not know item 99999." in reply.message
+
+
+def test_picks_say_when_the_template_replaced_the_model(
+    settings: Settings, pipeline_result: object
+) -> None:
+    refused = TasteAgent.build(settings.warehouse_path, client=ScriptedClient(["no", "no"]))
+    assert all(r.fallback for r in refused.handle("more noir").recommendations)
+    assert not any(r.fallback for r in _agent(settings).handle("more noir").recommendations)
