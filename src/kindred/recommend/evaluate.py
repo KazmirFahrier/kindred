@@ -44,8 +44,9 @@ class EvalResult:
     diversity: float
     k: int
     hits: int
-    # Held-out items that appear nowhere in train: no variant can return them.
-    unreachable: int
+    # Held-out items with no rating in train. The factors and both rules cannot
+    # return them; the graph can, because it links items by creator and genre.
+    not_in_train: int
 
 
 @dataclass(frozen=True)
@@ -159,7 +160,7 @@ def _score(
         diversity=round(sum(diversities) / n, 4),
         k=k,
         hits=round(sum(recalls)),
-        unreachable=sum(1 for item in test.values() if item not in known),
+        not_in_train=sum(1 for item in test.values() if item not in known),
     )
 
 

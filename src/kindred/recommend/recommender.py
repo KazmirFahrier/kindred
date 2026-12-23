@@ -122,8 +122,12 @@ class Recommender:
             seen[uid] = {int(i) for i in group["entity_id"]}
             # entity_id as second key: ratings tie often, and pandas' default sort
             # orders ties differently on different processors.
-            ranked = group.sort_values(["rating", "entity_id"], ascending=[False, True])
-            favourites = ranked["entity_id"].drop_duplicates().head(SEEDS_PER_USER)
+            # A repeated item counts with its latest rating, as it does in the factors.
+            latest = group.sort_values(["ts", "rating"]).drop_duplicates(
+                "entity_id", keep="last"
+            )
+            ranked = latest.sort_values(["rating", "entity_id"], ascending=[False, True])
+            favourites = ranked["entity_id"].head(SEEDS_PER_USER)
             top_items[uid] = [int(i) for i in favourites]
         return cls(
             factors,
@@ -189,7 +193,7 @@ class Recommender:
         cold-start case, so we fall back to the popularity baseline rather than
         raising (see AUDIT.md second pass, B2/C2).
         """
-        if user_id not in self._user_id_set:
+        if not self.knows(user_id):
             return self.recommend_cold_start([], k=k)
         exclude = self._seen.get(user_id, set())
         cf = self._cf_scores(user_id, exclude)
@@ -223,6 +227,10 @@ class Recommender:
                 )
             )
         return self._rank(scored, k)
+
+    def knows(self, user_id: int) -> bool:
+        """False means :meth:`recommend` answers with the popular items."""
+        return user_id in self._user_id_set
 
     @property
     def catalogue_size(self) -> int:

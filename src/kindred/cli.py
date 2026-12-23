@@ -24,21 +24,21 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("pipeline", help="run the full data pipeline into the warehouse")
     sub.add_parser("graph", help="build the taste graph from the warehouse and print a summary")
     rec = sub.add_parser("recommend", help="print top-k recommendations for a user")
-    rec.add_argument("--user", type=int, default=0)
+    rec.add_argument("--user", type=int, help="default: the first user with ratings")
     rec.add_argument("-k", type=int, default=10)
     evl = sub.add_parser("eval", help="leave-last-out: two baselines, graph off, graph on")
     evl.add_argument(
         "--seeds", type=int, default=0, help="also pool this many generated worlds (synthetic only)"
     )
     exp = sub.add_parser("explain", help="grounded, LLM-phrased recommendations for a user")
-    exp.add_argument("--user", type=int, default=0)
+    exp.add_argument("--user", type=int, help="default: the first user with ratings")
     exp.add_argument("-k", type=int, default=6)
     sub.add_parser("chat", help="run a scripted multi-turn refinement demo")
     jud = sub.add_parser("judge", help="score explanation faithfulness (LLM judge vs oracle)")
-    jud.add_argument("--user", type=int, default=0)
+    jud.add_argument("--user", type=int, help="default: the first user with ratings")
     jud.add_argument("-k", type=int, default=6)
     ben = sub.add_parser("benchmark", help="measure serving latency against the budget")
-    ben.add_argument("--user", type=int, default=0)
+    ben.add_argument("--user", type=int, help="default: the first user with ratings")
     ben.add_argument("--runs", type=int, default=20)
 
     args = parser.parse_args(argv)
@@ -62,9 +62,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "recommend":
         run_pipeline(settings)
+        user = _pick_user(settings.warehouse_path, args.user)
         recommender = Recommender.build(settings.warehouse_path)
-        print(f"top-{args.k} recommendations for user {args.user}:")
-        for rank, cand in enumerate(recommender.recommend(args.user, k=args.k), start=1):
+        print(f"top-{args.k} recommendations for user {user}:")
+        for rank, cand in enumerate(recommender.recommend(user, k=args.k), start=1):
             print(
                 f"  {rank:>2d}. item:{cand.entity_id:<5d} "
                 f"{cand.domain:6s} score={cand.score:.4f} via {cand.source}"
@@ -80,8 +81,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "explain":
         run_pipeline(settings)
-        recs = personalize(settings.warehouse_path, args.user, k=args.k)
-        print(f"grounded recommendations for user {args.user}:")
+        user = _pick_user(settings.warehouse_path, args.user)
+        recs = personalize(settings.warehouse_path, user, k=args.k)
+        print(f"grounded recommendations for user {user}:")
         for rank, r in enumerate(recs, start=1):
             print(f"  {rank}. item:{r.entity_id} ({r.domain}) — {r.title}")
             print(f"     reason: {r.reason}")
@@ -108,7 +110,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "judge":
         run_pipeline(settings)
-        recs = personalize(settings.warehouse_path, args.user, k=args.k)
+        user = _pick_user(settings.warehouse_path, args.user)
+        recs = personalize(settings.warehouse_path, user, k=args.k)
         report = FaithfulnessJudge(OracleJudgeClient()).judge(recs)
         print("faithfulness judgment:")
         print(f"  items evaluated        {report.n:>8d}")
@@ -121,9 +124,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "benchmark":
         run_pipeline(settings)
+        user = _pick_user(settings.warehouse_path, args.user)
         service = RecommendationService.build(settings.warehouse_path)
-        lat_rec = [service.recommend(args.user, k=10).latency_ms for _ in range(args.runs)]
-        lat_exp = [service.explain(args.user, k=6).latency_ms for _ in range(args.runs)]
+        lat_rec = [service.recommend(user, k=10).latency_ms for _ in range(args.runs)]
+        lat_exp = [service.explain(user, k=6).latency_ms for _ in range(args.runs)]
         health = service.health()
         print(f"serving benchmark ({args.runs} runs, budget {health['budget_ms']} ms):")
         print(f"  recommend  p50={_p50(lat_rec):.3f} ms  max={max(lat_rec):.3f} ms")
@@ -131,6 +135,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     return 1
+
+
+def _pick_user(warehouse_path: Path, asked: int | None) -> int:
+    """The user asked for, or the first one with ratings (MovieLens starts at 1)."""
+    known = {int(u) for u in read_interactions(warehouse_path)["user_id"]}
+    if asked is None:
+        return min(known)
+    if asked not in known:
+        print(f"note: user {asked} has no ratings, so this is the popular list")
+    return asked
 
 
 def _print_eval(warehouse_path: Path) -> None:
@@ -145,7 +159,10 @@ def _print_eval(warehouse_path: Path) -> None:
             f"{row.recall_at_k:>9.4f} {row.ndcg_at_k:>8.4f} "
             f"{row.coverage:>9.4f} {row.diversity:>10.4f}"
         )
-    print(f"  held-out items that no variant can reach: {rows[0].unreachable}")
+    print(
+        "  held-out items with no rating in train (only the graph can reach them): "
+        f"{rows[0].not_in_train}"
+    )
 
 
 def _print_sweep(n_seeds: int) -> None:

@@ -39,6 +39,7 @@ def create_app(warehouse_path: Path | None = None) -> Any:
         return {
             "latency_ms": result.latency_ms,
             "over_budget": result.over_budget,
+            "known_user": service.knows(user_id),
             "items": [
                 {"entity_id": c.entity_id, "domain": c.domain, "score": c.score, "via": c.source}
                 for c in result.value
@@ -51,6 +52,8 @@ def create_app(warehouse_path: Path | None = None) -> Any:
         return {
             "latency_ms": result.latency_ms,
             "over_budget": result.over_budget,
+            "known_user": service.knows(user_id),
+            "text_fallback": any(r.fallback for r in result.value),
             "items": [
                 {
                     "entity_id": r.entity_id,
