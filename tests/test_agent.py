@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 from kindred.config import Settings
 from kindred.llm.agent import TasteAgent
+from kindred.llm.client import ScriptedClient
 
 
 def _agent(settings: Settings) -> TasteAgent:
@@ -66,3 +69,71 @@ def test_single_failure_recovers(settings: Settings, pipeline_result: object) ->
     agent._fail_next_tool = 1
     reply = agent.handle("show me something", k=5)
     assert reply.degraded is False
+
+
+def test_any_genre_can_be_boosted_in_a_new_chat(
+    settings: Settings, pipeline_result: object
+) -> None:
+    # Only the 25 most popular items used to be considered, so 7 of the 11 genres
+    # gave no pick in the genre asked for.
+    agent = _agent(settings)
+    for genre in sorted(agent._known_genres):
+        agent.handle("reset")
+        reply = agent.handle(f"more {genre}", k=5)
+        assert {agent._genre_of[r.entity_id] for r in reply.recommendations} == {genre}
+
+
+def test_muting_genres_does_not_empty_the_list(
+    settings: Settings, pipeline_result: object
+) -> None:
+    agent = _agent(settings)
+    for genre in ("jazz", "comedy", "electronic", "ambient"):
+        reply = agent.handle(f"less {genre}", k=5)
+    assert len(reply.recommendations) == 5
+    # Muting everything is possible, and the reply says so.
+    for genre in agent._known_genres:
+        reply = agent.handle(f"less {genre}", k=5)
+    assert reply.recommendations == []
+    assert "Nothing left fits" in reply.message
+
+
+def test_changed_mind_replaces_the_pin(settings: Settings, pipeline_result: object) -> None:
+    agent = _agent(settings)
+    agent.handle("more noir and I like item:3")
+    agent.handle("less noir, and I hate item:3")
+    assert set(agent.memory.pinned) == {"mute:noir", "dislike:item:3"}
+
+
+def test_pins_reach_the_prompt(settings: Settings, pipeline_result: object) -> None:
+    prompts: list[str] = []
+
+    class Recorder:
+        def complete(self, system: str, user: str) -> str:
+            prompts.append(user)
+            return "not json"
+
+    agent = TasteAgent.build(settings.warehouse_path, client=Recorder())
+    agent.handle("more noir")
+    assert "The user asked for: boost:noir." in prompts[0]
+
+
+def test_rogue_model_does_not_stop_the_chat(settings: Settings, pipeline_result: object) -> None:
+    bad = json.dumps({"picks": [{"entity_id": 10_000, "blurb": "nope"}]})
+    agent = TasteAgent.build(settings.warehouse_path, client=ScriptedClient([bad, bad]))
+    reply = agent.handle("I like item:1", k=5)
+    assert len(reply.recommendations) == 5
+    assert 10_000 not in {r.entity_id for r in reply.recommendations}
+
+
+def test_real_tool_error_degrades_instead_of_crashing(  # type: ignore[no-untyped-def]
+    settings: Settings, pipeline_result: object, monkeypatch, caplog
+) -> None:
+    agent = _agent(settings)
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise OSError("index file is locked")
+
+    monkeypatch.setattr(agent._rec, "recommend_cold_start", broken)
+    reply = agent.handle("more noir")
+    assert reply.degraded is True
+    assert caplog.text.count("index file is locked") >= 2  # logged, not hidden

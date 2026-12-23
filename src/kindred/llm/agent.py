@@ -13,7 +13,7 @@ degrades gracefully rather than crashing the turn or retrying forever.
 
 from __future__ import annotations
 
-import re
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,22 +23,17 @@ import networkx as nx
 
 from kindred.graph.build import build_taste_graph
 from kindred.graph.related import related_items
-from kindred.llm.client import LLMClient, TemplateClient
+from kindred.llm.client import LLMClient
 from kindred.llm.context import Evidence, GroundedContext
-from kindred.llm.grounding import parse_and_gate
+from kindred.llm.intent import parse_intent, wants_reset
 from kindred.llm.memory import ConversationMemory
-from kindred.llm.personalize import _SYSTEM, ExplainedRecommendation, _build_user_prompt
-from kindred.recommend.recommender import Recommender
+from kindred.llm.personalize import ExplainedRecommendation, phrase
+from kindred.recommend.recommender import RELATED_PER_SEED, Recommender
 from kindred.warehouse_io import read_entities
 
 T = TypeVar("T")
 
-_ITEM_RE = re.compile(r"item[:\s]?(\d+)")
-# Word-boundary matching, not naive substring: otherwise "piano" contains "no",
-# "regardless" contains "less", "unless" contains "less" — all mis-parsed as
-# negative sentiment (see AUDIT.md second pass, A2).
-_NEG_RE = re.compile(r"\b(?:don't like|dont like|dislike|hate|less|not|no|without)\b")
-_POS_RE = re.compile(r"\b(?:like|love|more|enjoy|into)\b")
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -82,7 +77,7 @@ class TasteAgent:
         self._genre_of = genre_of
         self._domain_of = domain_of
         self._title_of = title_of
-        self._client = client if client is not None else TemplateClient()
+        self._client = client
         self._known_genres = set(genre_of.values())
         self.profile = TasteProfile()
         self.memory = ConversationMemory()
@@ -113,47 +108,49 @@ class TasteAgent:
     # ---- intent parsing ---------------------------------------------------
 
     def _parse(self, turn: str) -> None:
-        text = turn.lower().strip()
-        if "reset" in text:
+        if wants_reset(turn):
             self.profile.reset()
             self.memory.pinned.clear()
             return
+        for mention in parse_intent(turn, self._known_genres):
+            if mention.kind == "genre":
+                self._set_genre(mention.value, liked=mention.liked)
+            else:
+                self._set_item(int(mention.value), liked=mention.liked)
 
-        items = {int(m) for m in _ITEM_RE.findall(text)}
-        genres = {g for g in self._known_genres if re.search(rf"\b{re.escape(g)}\b", text)}
-        negative = bool(_NEG_RE.search(text))
-        positive = (not negative) and bool(_POS_RE.search(text))
+    def _set_genre(self, genre: str, *, liked: bool) -> None:
+        add, remove = self.profile.boosted_genres, self.profile.muted_genres
+        pin, unpin = f"boost:{genre}", f"mute:{genre}"
+        if not liked:
+            add, remove, pin, unpin = remove, add, unpin, pin
+        add.add(genre)
+        remove.discard(genre)
+        self.memory.pin(pin, "true")
+        self.memory.unpin(unpin)  # a changed mind replaces the old fact
 
-        if negative:
-            for i in items:
-                self.profile.disliked_items.add(i)
-                self.profile.liked_items.discard(i)
-                self.memory.pin(f"dislike:item:{i}", "true")
-            for g in genres:
-                self.profile.muted_genres.add(g)
-                self.profile.boosted_genres.discard(g)
-                self.memory.pin(f"mute:{g}", "true")
-        elif positive:
-            for i in items:
-                self.profile.liked_items.add(i)
-                self.profile.disliked_items.discard(i)
-                self.memory.pin(f"like:item:{i}", "true")
-            for g in genres:
-                self.profile.boosted_genres.add(g)
-                self.profile.muted_genres.discard(g)
-                self.memory.pin(f"boost:{g}", "true")
+    def _set_item(self, item: int, *, liked: bool) -> None:
+        add, remove = self.profile.liked_items, self.profile.disliked_items
+        pin, unpin = f"like:item:{item}", f"dislike:item:{item}"
+        if not liked:
+            add, remove, pin, unpin = remove, add, unpin, pin
+        add.add(item)
+        remove.discard(item)
+        self.memory.pin(pin, "true")
+        self.memory.unpin(unpin)
 
     # ---- tool orchestration ----------------------------------------------
 
     def _with_recovery(self, name: str, fn: Callable[[], T], fallback: T) -> tuple[T, bool]:
         """Run a tool with exactly one retry, then degrade to ``fallback``."""
-        try:
-            return fn(), False
-        except ToolError:
+        # Catches every exception, not only ToolError: a real failure (a locked
+        # file, a bad index) must degrade the turn too. Each one is logged with its
+        # traceback, so nothing is hidden.
+        for attempt in (1, 2):
             try:
-                return fn(), False  # single recovery attempt
-            except ToolError:
-                return fallback, True
+                return fn(), False
+            except Exception:
+                log.exception("tool %r failed (attempt %d of 2)", name, attempt)
+        return fallback, True
 
     def _candidate_ids(self) -> list[int]:
         if self._fail_next_tool > 0:
@@ -163,7 +160,9 @@ class TasteAgent:
         # No user identity here — a chat user is defined only by stated prefs.
         # With no seeds this yields a neutral popularity baseline, never another
         # user's personalized taste (see AUDIT.md H1).
-        base = self._rec.recommend_cold_start(seeds, k=25)
+        # Rank the whole catalogue: a boost or a mute can only act on candidates it
+        # can see, and the 25 most popular items cover four genres out of eleven.
+        base = self._rec.recommend_cold_start(seeds, k=self._rec.catalogue_size)
         scored: list[tuple[float, int]] = []
         for cand in base:
             if cand.entity_id in self.profile.disliked_items:
@@ -182,13 +181,13 @@ class TasteAgent:
             return f"you asked for more {genre}"
         if entity_id in graph_reasons:
             return graph_reasons[entity_id]
-        return "matches your evolving taste profile"
+        return "is popular with other users"
 
     def _graph_reasons(self) -> dict[int, str]:
         reasons: dict[int, str] = {}
         for seed in sorted(self.profile.liked_items):
             try:
-                for rel in related_items(self._graph, seed, limit=15):
+                for rel in related_items(self._graph, seed, limit=RELATED_PER_SEED):
                     reasons.setdefault(rel.entity_id, rel.reason)
             except KeyError:
                 continue
@@ -213,12 +212,15 @@ class TasteAgent:
             )
             for i in ids[:k]
         ]
-        ctx = GroundedContext(user_id=-1, evidence=evidence)
+        ctx = GroundedContext(
+            user_id=-1,
+            evidence=evidence,
+            title_of=self._title_of,
+            preferences=self.memory.preferences(),
+        )
 
         recs: list[ExplainedRecommendation] = []
         if evidence:
-            raw = self._client.complete(_SYSTEM, _build_user_prompt(ctx))
-            explanations = parse_and_gate(raw, ctx.allowed_ids)
             by_id = {e.entity_id: e for e in evidence}
             recs = [
                 ExplainedRecommendation(
@@ -228,7 +230,7 @@ class TasteAgent:
                     reason=by_id[x.entity_id].reason,
                     blurb=x.blurb,
                 )
-                for x in explanations
+                for x in phrase(ctx, self._client)
             ]
 
         message = self._summarize(len(recs), degraded)
@@ -244,4 +246,6 @@ class TasteAgent:
         if self.profile.muted_genres:
             prefs.append(f"less {', '.join(sorted(self.profile.muted_genres))}")
         pref_str = f" ({'; '.join(prefs)})" if prefs else ""
-        return f"Here are {n} picks tuned to your taste{pref_str}."
+        if n == 0:
+            return f"Nothing left fits{pref_str}. Bring a genre back, or say 'reset'."
+        return f"Here {'is 1 pick' if n == 1 else f'are {n} picks'} tuned to your taste{pref_str}."

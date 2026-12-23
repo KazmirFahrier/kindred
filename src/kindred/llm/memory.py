@@ -49,8 +49,12 @@ class ConversationMemory:
         if len(self.turns) > keep:
             self.turns = self.turns[-keep:]
 
+    def preferences(self) -> tuple[str, ...]:
+        """Pinned facts in a stable order. The agent puts these in the prompt."""
+        return tuple(sorted(self.pinned))
+
     def render(self) -> str:
-        """Render pinned facts + recent turns as prompt context."""
+        """Render pinned facts + recent turns as text, for logs and debugging."""
         pins = "; ".join(f"{k}={v}" for k, v in sorted(self.pinned.items()))
         recent = " | ".join(f"{t.role}: {t.text}" for t in self.turns[-4:])
         return f"pinned[{pins}] recent[{recent}]"
