@@ -16,6 +16,7 @@ from kindred.data.schema import (
     RATING_MAX,
     RATING_MIN,
     USER_COLUMNS,
+    Domain,
 )
 
 
@@ -50,6 +51,11 @@ def validate_entities(entities: pd.DataFrame) -> None:
     _require_non_empty(entities, "entities")
     _require_no_nulls(entities, "entities")
     _require_unique(entities, "entity_id", "entities")
+    # Same normalisation as etl.clean_entities, so " Film " is still a film.
+    found = set(entities["domain"].astype(str).str.strip().str.lower())
+    unknown = sorted(found - {d.value for d in Domain})
+    if unknown:
+        raise DataQualityError(f"entities: unknown domain(s) {unknown[:5]}")
 
 
 def validate_users(users: pd.DataFrame) -> None:

@@ -41,7 +41,7 @@ def build_warehouse(warehouse_path: Path, lake: LakeStore) -> None:
                 f"CREATE TABLE {name} AS SELECT * FROM read_parquet(?, hive_partitioning=true)",
                 [glob],
             )
-        # A convenience view the recommender and graph both read from.
+        # A convenience view for analysts. The recommender and graph read the tables.
         con.execute(
             """
             CREATE VIEW enriched_interactions AS

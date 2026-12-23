@@ -12,31 +12,38 @@ which source is live. Three adapters ship:
   (film domain), proving a real public dataset maps onto the canonical schema.
 
 Selection is by env: ``KINDRED_SOURCE`` in {synthetic, csv, movielens} and
-``KINDRED_DATA_DIR`` for the file-backed adapters. Unknown/missing data falls
-back to synthetic with a clear message rather than crashing a demo.
+``KINDRED_DATA_DIR`` for the file-backed adapters, both read by ``Settings``. An
+unknown source or a missing folder stops the run with a clear message.
 """
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pandas as pd
 
+from kindred.config import Settings
 from kindred.data.schema import Domain
 from kindred.data.synthetic import SourceTables, generate_sources
 
 
-def load_sources(seed: int) -> SourceTables:
-    """Dispatch to the configured adapter, falling back to synthetic."""
-    source = os.getenv("KINDRED_SOURCE", "synthetic").lower()
-    data_dir = os.getenv("KINDRED_DATA_DIR")
+def load_sources(settings: Settings) -> SourceTables:
+    """Load the configured source, or stop with a message that says what is wrong.
 
-    if source == "csv" and data_dir:
-        return load_canonical_csv(Path(data_dir))
-    if source == "movielens" and data_dir:
-        return load_movielens(Path(data_dir))
-    return generate_sources(seed)
+    There is no fallback: a misspelt source or a missing folder used to give
+    synthetic data without a word, which looks like success.
+    """
+    if settings.source == "synthetic":
+        return generate_sources(settings.seed)
+    adapters = {"csv": load_canonical_csv, "movielens": load_movielens}
+    if settings.source not in adapters:
+        known = ", ".join(["synthetic", *adapters])
+        raise ValueError(f"KINDRED_SOURCE={settings.source!r} is not one of: {known}")
+    if settings.data_dir is None:
+        raise ValueError(f"KINDRED_SOURCE={settings.source} needs KINDRED_DATA_DIR to be set")
+    if not settings.data_dir.is_dir():
+        raise FileNotFoundError(f"KINDRED_DATA_DIR={settings.data_dir} is not a folder")
+    return adapters[settings.source](settings.data_dir)
 
 
 def load_canonical_csv(data_dir: Path) -> SourceTables:
@@ -89,7 +96,7 @@ def load_movielens(data_dir: Path) -> SourceTables:
         {
             "user_id": ratings["userId"].astype(int),
             "entity_id": ratings["movieId"].astype(int),
-            "rating": ratings["rating"].astype(float).clip(1.0, 5.0),
+            "rating": ratings["rating"].astype(float),
             "ts": ratings["timestamp"].astype(int),
         }
     )

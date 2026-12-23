@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from kindred.config import Settings
 from kindred.data.ingest import load_sources
+from kindred.data.synthetic import SourceTables
 from kindred.pipeline import etl, quality
 from kindred.pipeline.lake import LakeStore
 from kindred.pipeline.warehouse import build_warehouse, table_counts
@@ -21,33 +22,37 @@ class RunResult:
     row_counts: dict[str, int]
 
 
-def run_pipeline(settings: Settings) -> RunResult:
-    """Execute the full pipeline and return warehouse row counts."""
-    settings.ensure_dirs()
-    lake = LakeStore(settings.lake_root)
-
-    # 1. Extract (adapter chosen by env; synthetic by default).
-    sources = load_sources(settings.seed)
-
-    # 2. Quality-gate the raw sources (loud failure on contract violation).
+def extract(settings: Settings) -> SourceTables:
+    """Load the configured source and quality-gate it (loud failure on violation)."""
+    sources = load_sources(settings)
     quality.validate_entities(sources.entities)
     quality.validate_users(sources.users)
     quality.validate_interactions(sources.interactions, sources.entities, sources.users)
+    return sources
 
-    # 3. Transform.
+
+def load_lake(settings: Settings, sources: SourceTables) -> None:
+    """Transform the sources and write every conformed dataset to the lake."""
+    settings.ensure_dirs()
+    lake = LakeStore(settings.lake_root)
     entities = etl.clean_entities(sources.entities)
-    item_pop = etl.build_item_popularity(sources.interactions)
-    affinity = etl.build_user_genre_affinity(sources.interactions, entities)
-
-    # 4. Load conformed datasets to the lake (interactions partitioned by domain
-    #    via an entity join to demonstrate partition-on-write).
+    # Entities are partitioned by domain; the other datasets are single files.
     lake.write("entities", entities, partition_on="domain")
     lake.write("users", sources.users)
     lake.write("interactions", sources.interactions)
-    lake.write("item_popularity", item_pop)
-    lake.write("user_genre_affinity", affinity)
+    lake.write("item_popularity", etl.build_item_popularity(sources.interactions))
+    lake.write(
+        "user_genre_affinity", etl.build_user_genre_affinity(sources.interactions, entities)
+    )
 
-    # 5. Build the serving warehouse.
-    build_warehouse(settings.warehouse_path, lake)
 
-    return RunResult(row_counts=table_counts(settings.warehouse_path))
+def load_warehouse(settings: Settings) -> dict[str, int]:
+    """Build the serving warehouse from the lake and return its row counts."""
+    build_warehouse(settings.warehouse_path, LakeStore(settings.lake_root))
+    return table_counts(settings.warehouse_path)
+
+
+def run_pipeline(settings: Settings) -> RunResult:
+    """Execute the full pipeline and return warehouse row counts."""
+    load_lake(settings, extract(settings))
+    return RunResult(row_counts=load_warehouse(settings))

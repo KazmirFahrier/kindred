@@ -42,7 +42,7 @@ def build_user_genre_affinity(
     """Join interactions to genres and compute each user's genre affinity.
 
     Spark-portable shape: join then groupby(user_id, genre).agg(mean, count).
-    This conformed table is what the graph and the recommender both consume.
+    An analyst-facing table: the graph and the recommender do not read it.
     """
     joined = interactions.merge(
         entities[["entity_id", "genre", "domain"]], on="entity_id", how="inner"

@@ -27,39 +27,23 @@ if dag is not None:  # pragma: no cover
         tags=["kindred", "recsys"],
     )
     def kindred_pipeline():  # type: ignore[no-untyped-def]
+        # Each task re-reads the settings and the source, because Airflow may run
+        # tasks on different workers. The functions are the ones the CLI uses.
         from kindred.config import Settings
-        from kindred.data.synthetic import generate_sources
-        from kindred.pipeline import etl, quality
-        from kindred.pipeline.lake import LakeStore
-        from kindred.pipeline.warehouse import build_warehouse
+        from kindred.pipeline import run
 
         @task
         def extract_and_validate() -> None:
-            s = generate_sources(Settings.from_env().seed)
-            quality.validate_entities(s.entities)
-            quality.validate_users(s.users)
-            quality.validate_interactions(s.interactions, s.entities, s.users)
+            run.extract(Settings.from_env())
 
         @task
         def transform_and_load() -> None:
             settings = Settings.from_env()
-            settings.ensure_dirs()
-            lake = LakeStore(settings.lake_root)
-            s = generate_sources(settings.seed)
-            entities = etl.clean_entities(s.entities)
-            lake.write("entities", entities, partition_on="domain")
-            lake.write("users", s.users)
-            lake.write("interactions", s.interactions)
-            lake.write("item_popularity", etl.build_item_popularity(s.interactions))
-            lake.write(
-                "user_genre_affinity",
-                etl.build_user_genre_affinity(s.interactions, entities),
-            )
+            run.load_lake(settings, run.extract(settings))
 
         @task
         def load_warehouse() -> None:
-            settings = Settings.from_env()
-            build_warehouse(settings.warehouse_path, LakeStore(settings.lake_root))
+            run.load_warehouse(Settings.from_env())
 
         extract_and_validate() >> transform_and_load() >> load_warehouse()
 

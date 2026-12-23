@@ -41,5 +41,7 @@ INTERACTION_COLUMNS: Final[tuple[str, ...]] = (
     "ts",
 )
 
-RATING_MIN: Final[float] = 1.0
+# 0.5 because MovieLens rates in half stars. Clipping them to 1.0 changed the data
+# without saying so.
+RATING_MIN: Final[float] = 0.5
 RATING_MAX: Final[float] = 5.0
