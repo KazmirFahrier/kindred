@@ -22,9 +22,17 @@ import json
 from typing import Protocol
 
 
+class LLMClientError(Exception):
+    """Raised by an adapter when the provider call itself fails (timeout, 5xx)."""
+
+
 class LLMClient(Protocol):
     def complete(self, system: str, user: str) -> str:
-        """Return the model's completion for a system+user prompt."""
+        """Return the model's completion for a system+user prompt.
+
+        Adapters raise :class:`LLMClientError` when the provider fails, so the
+        caller can retry and then fall back.
+        """
         ...
 
 
