@@ -24,6 +24,14 @@ def test_cross_domain_bridges_exist(settings: Settings, pipeline_result: object)
     assert all(len(b.domains) >= 2 for b in bridges)
 
 
+def test_ties_go_to_other_domains_first(settings: Settings, pipeline_result: object) -> None:
+    graph = build_taste_graph(settings.warehouse_path)
+    # Item 1 is a noir film. Ordering ties by id alone gave ten films.
+    domains = [r.domain for r in related_items(graph, 1, limit=10)]
+    assert any(d != "film" for d in domains)
+    assert related_items(graph, 1, limit=10) == related_items(graph, 1, limit=10)
+
+
 def test_related_items_cross_domain(settings: Settings, pipeline_result: object) -> None:
     graph = build_taste_graph(settings.warehouse_path)
     # Find any item that has a cross-domain related result.

@@ -12,6 +12,7 @@ At scale this stage becomes an ALS/implicit job on Spark; the interface
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -31,20 +32,30 @@ class Factorization:
     item_factors: FloatArray  # (n_items, dim)
     global_mean: float
 
-    def _user_pos(self, user_id: int) -> int:
-        return self.user_ids.index(user_id)
+    # Row lookups are dictionaries: ``list.index`` inside a per-item loop made one
+    # request quadratic in the catalogue size.
+    @cached_property
+    def _user_row(self) -> dict[int, int]:
+        return {u: row for row, u in enumerate(self.user_ids)}
 
-    def _item_pos(self, item_id: int) -> int:
-        return self.item_ids.index(item_id)
+    @cached_property
+    def _item_row(self) -> dict[int, int]:
+        return {i: row for row, i in enumerate(self.item_ids)}
 
     def predict(self, user_id: int, item_id: int) -> float:
         """Predicted rating = global mean + <user factor, item factor>."""
-        u = self.user_factors[self._user_pos(user_id)]
-        v = self.item_factors[self._item_pos(item_id)]
+        u = self.user_factors[self._user_row[user_id]]
+        v = self.item_factors[self._item_row[item_id]]
         return float(self.global_mean + np.dot(u, v))
 
+    def predict_all(self, user_id: int) -> FloatArray:
+        """Predicted rating for every item at once, in ``item_ids`` order."""
+        u = self.user_factors[self._user_row[user_id]]
+        scores: FloatArray = self.global_mean + self.item_factors @ u
+        return scores
+
     def item_vector(self, item_id: int) -> FloatArray:
-        vector: FloatArray = self.item_factors[self._item_pos(item_id)]
+        vector: FloatArray = self.item_factors[self._item_row[item_id]]
         return vector
 
 

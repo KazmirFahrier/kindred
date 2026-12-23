@@ -27,6 +27,26 @@ def test_graph_command(tmp_path: Path, monkeypatch, capsys) -> None:  # type: ig
     assert "cross_domain_bridges" in out
 
 
+def test_eval_prints_baselines_and_sweep(  # type: ignore[no-untyped-def]
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("KINDRED_ROOT", str(tmp_path))
+    assert main(["eval", "--seeds", "2"]) == 0
+    out = capsys.readouterr().out
+    for name in ("popular", "top_genre", "graph_off", "graph_on"):
+        assert name in out
+    assert "no variant can reach: 0" in out
+    assert "pooled over 2 generated worlds" in out
+
+
+def test_judge_does_not_print_an_undefined_kappa(  # type: ignore[no-untyped-def]
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("KINDRED_ROOT", str(tmp_path))
+    assert main(["judge"]) == 0
+    assert "undefined" in capsys.readouterr().out
+
+
 def test_unknown_command_errors(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(SystemExit):
         main(["nonsense"])

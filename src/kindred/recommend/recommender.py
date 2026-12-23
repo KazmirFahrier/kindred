@@ -14,8 +14,10 @@ Signals:
 
 from __future__ import annotations
 
+import heapq
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import networkx as nx
 import pandas as pd
@@ -25,13 +27,30 @@ from kindred.graph.build import build_taste_graph
 from kindred.graph.related import related_items
 from kindred.warehouse_io import read_entities, read_interactions
 
+# Graph evidence per request: how many favourites seed the walk, and how many
+# related items each seed contributes. The explanation layer reuses the second
+# number so it can only cite links that were actually scored.
+SEEDS_PER_USER = 5
+RELATED_PER_SEED = 10
+
 
 @dataclass(frozen=True)
 class Candidate:
     entity_id: int
     score: float
-    source: str  # "cf" | "graph" | "popularity"
+    source: str  # the signal that added most: "cf" | "graph" | "popularity"
     domain: str
+    graph_score: float = 0.0  # 0 means the graph did not contribute to this pick
+
+
+class _Scored(NamedTuple):
+    """One item before ranking. Lighter than ``Candidate``: a request makes one per
+    catalogue item and keeps only ``k``."""
+
+    entity_id: int
+    score: float
+    source: str
+    graph_score: float
 
 
 @dataclass(frozen=True)
@@ -101,8 +120,11 @@ class Recommender:
         for user_id, group in interactions.groupby("user_id"):
             uid = int(user_id)
             seen[uid] = {int(i) for i in group["entity_id"]}
-            ranked = group.sort_values("rating", ascending=False)["entity_id"]
-            top_items[uid] = [int(i) for i in ranked.head(5)]
+            # entity_id as second key: ratings tie often, and pandas' default sort
+            # orders ties differently on different processors.
+            ranked = group.sort_values(["rating", "entity_id"], ascending=[False, True])
+            favourites = ranked["entity_id"].drop_duplicates().head(SEEDS_PER_USER)
+            top_items[uid] = [int(i) for i in favourites]
         return cls(
             factors,
             graph,
@@ -120,40 +142,43 @@ class Recommender:
     # ---- scoring ----------------------------------------------------------
 
     def _cf_scores(self, user_id: int, exclude: set[int]) -> dict[int, float]:
-        scores: dict[int, float] = {}
-        for item_id in self._all_items:
-            if item_id in exclude:
-                continue
-            scores[item_id] = self._factors.predict(user_id, item_id)
+        predicted = self._factors.predict_all(user_id).tolist()
+        scores = {
+            item_id: float(score)
+            for item_id, score in zip(self._all_items, predicted, strict=True)
+            if item_id not in exclude
+        }
         return _min_max_normalize(scores)
 
     def _graph_scores(self, seed_items: list[int], exclude: set[int]) -> dict[int, float]:
         raw: dict[int, float] = {}
         for seed in seed_items:
             try:
-                related = related_items(self._graph, seed, limit=10)
+                related = related_items(self._graph, seed, limit=RELATED_PER_SEED)
             except KeyError:
                 continue
             for rank, item in enumerate(related):
                 if item.entity_id in exclude:
                     continue
                 raw[item.entity_id] = raw.get(item.entity_id, 0.0) + 1.0 / (rank + 1)
-        return _min_max_normalize(raw)
+        return _scale_to_max(raw)
 
-    def _combine(
-        self, cf: dict[int, float], graph: dict[int, float]
-    ) -> dict[tuple[int, str], float]:
-        combined: dict[int, float] = {}
-        source: dict[int, str] = {}
+    def _combine(self, cf: dict[int, float], graph: dict[int, float]) -> list[_Scored]:
+        combined: list[_Scored] = []
         for item_id in set(cf) | set(graph):
-            cf_s = cf.get(item_id, 0.0)
-            graph_s = graph.get(item_id, 0.0) if self._use_graph else 0.0
-            pop_s = self._popularity.get(item_id, 0.0)
-            combined[item_id] = (
-                self._w.cf * cf_s + self._w.graph * graph_s + self._w.popularity * pop_s
+            cf_part = self._w.cf * cf.get(item_id, 0.0)
+            graph_part = self._w.graph * graph.get(item_id, 0.0)
+            pop_part = self._w.popularity * self._popularity.get(item_id, 0.0)
+            combined.append(
+                _Scored(
+                    entity_id=item_id,
+                    score=cf_part + graph_part + pop_part,
+                    # Compare what each signal added, after its weight.
+                    source="graph" if graph_part > cf_part else "cf",
+                    graph_score=graph.get(item_id, 0.0),
+                )
             )
-            source[item_id] = "graph" if graph_s > cf_s else "cf"
-        return {(i, source[i]): s for i, s in combined.items()}
+        return combined
 
     # ---- public API -------------------------------------------------------
 
@@ -173,8 +198,7 @@ class Recommender:
             if self._use_graph
             else {}
         )
-        scored = self._combine(cf, graph)
-        return self._rank(scored, k)
+        return self._rank(self._combine(cf, graph), k)
 
     def recommend_cold_start(self, liked_item_ids: list[int], k: int = 10) -> list[Candidate]:
         """Ranked whitelist for a brand-new user with no factors.
@@ -184,31 +208,52 @@ class Recommender:
         """
         exclude = set(liked_item_ids)
         graph = self._graph_scores(liked_item_ids, exclude) if self._use_graph else {}
-        scored: dict[tuple[int, str], float] = {}
+        scored: list[_Scored] = []
         for item_id in set(graph) | set(self._popularity):
             if item_id in exclude:
                 continue
             g = graph.get(item_id, 0.0)
             p = self._popularity.get(item_id, 0.0)
-            scored[(item_id, "graph" if g > 0 else "popularity")] = (
-                self._w.graph * g + self._w.popularity * p
+            scored.append(
+                _Scored(
+                    entity_id=item_id,
+                    score=self._w.graph * g + self._w.popularity * p,
+                    source="graph" if g > 0 else "popularity",
+                    graph_score=g,
+                )
             )
         return self._rank(scored, k)
 
-    def _rank(self, scored: dict[tuple[int, str], float], k: int) -> list[Candidate]:
+    @property
+    def catalogue_size(self) -> int:
+        return len(self._domain_of)
+
+    def _rank(self, scored: list[_Scored], k: int) -> list[Candidate]:
         # Clamp: a negative k must not slice from the tail and return most of the
         # catalogue (see AUDIT.md third pass, L4).
         k = max(k, 0)
-        ordered = sorted(scored.items(), key=lambda kv: (-kv[1], kv[0][0]))
+        top = heapq.nsmallest(k, scored, key=lambda s: (-s.score, s.entity_id))
         return [
             Candidate(
-                entity_id=item_id,
-                score=round(score, 6),
-                source=source,
-                domain=self._domain_of.get(item_id, ""),
+                entity_id=s.entity_id,
+                score=round(s.score, 6),
+                source=s.source,
+                domain=self._domain_of.get(s.entity_id, ""),
+                graph_score=s.graph_score,
             )
-            for (item_id, source), score in ordered[:k]
+            for s in top
         ]
+
+
+def _scale_to_max(scores: dict[int, float]) -> dict[int, float]:
+    """Divide by the largest value, so every linked item keeps some graph score.
+
+    Min-max scaling would set the weakest link to 0, the same as no link at all.
+    """
+    if not scores:
+        return {}
+    top = max(scores.values())
+    return {k: v / top for k, v in scores.items()}
 
 
 def _min_max_normalize(scores: dict[int, float]) -> dict[int, float]:

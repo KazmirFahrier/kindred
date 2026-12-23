@@ -6,8 +6,9 @@ blurb; a deterministic **oracle** provides ground truth; **Cohen's kappa** score
 the judge against the oracle so we know the judge itself is trustworthy.
 
 Design note (a defect fixed from campaign-copilot, where ``cohens_kappa`` was
-*claimed* in the report but never implemented): the metric is implemented here,
-unit-tested against hand-computed values, and actually used to gate the judge.
+*claimed* in the report but never implemented): the metric is implemented here
+and unit-tested against hand-computed values. It is reported next to the
+faithfulness rate; nothing refuses a judge with a low kappa yet.
 """
 
 from __future__ import annotations
@@ -41,17 +42,19 @@ def oracle_verdict(reason: str, blurb: str) -> Verdict:
     return "grounded" if label.lower() in text else "ungrounded"
 
 
-def cohens_kappa(a: list[str], b: list[str]) -> float:
+def cohens_kappa(a: list[str], b: list[str]) -> float | None:
     """Cohen's kappa for two raters over the same items.
 
-    kappa = (p_o - p_e) / (1 - p_e). Returns 1.0 for perfect agreement and
-    handles the degenerate single-category case explicitly.
+    kappa = (p_o - p_e) / (1 - p_e). Returns 1.0 for perfect agreement, and
+    ``None`` when kappa is undefined: no items, or both raters used one identical
+    label throughout. Agreement is then certain by chance alone, so a number would
+    say nothing about the judge.
     """
     if len(a) != len(b):
         raise ValueError("rater lists must be equal length")
     n = len(a)
     if n == 0:
-        return 0.0
+        return None
     p_o = sum(1 for x, y in zip(a, b, strict=True) if x == y) / n
     labels = set(a) | set(b)
     p_e = 0.0
@@ -59,8 +62,8 @@ def cohens_kappa(a: list[str], b: list[str]) -> float:
         pa = sum(1 for x in a if x == label) / n
         pb = sum(1 for y in b if y == label) / n
         p_e += pa * pb
-    if p_e == 1.0:
-        return 1.0  # both raters used a single identical category
+    if len(labels) == 1:
+        return None
     return (p_o - p_e) / (1.0 - p_e)
 
 
@@ -68,7 +71,7 @@ def cohens_kappa(a: list[str], b: list[str]) -> float:
 class JudgeReport:
     n: int
     faithfulness_rate: float  # share judged grounded
-    kappa_vs_oracle: float  # judge/oracle agreement
+    kappa_vs_oracle: float | None  # judge/oracle agreement; None if undefined
 
 
 class FaithfulnessJudge:
@@ -92,7 +95,7 @@ class FaithfulnessJudge:
 
     def judge(self, recs: list[ExplainedRecommendation]) -> JudgeReport:
         if not recs:
-            return JudgeReport(n=0, faithfulness_rate=0.0, kappa_vs_oracle=0.0)
+            return JudgeReport(n=0, faithfulness_rate=0.0, kappa_vs_oracle=None)
 
         raw = self._client.complete(self._SYSTEM, self._prompt(recs))
         parsed = json.loads(raw)
@@ -107,16 +110,18 @@ class FaithfulnessJudge:
             oracle_labels.append(oracle_verdict(r.reason, r.blurb))
 
         grounded = sum(1 for v in judge_labels if v == "grounded")
+        kappa = cohens_kappa(judge_labels, oracle_labels)
         return JudgeReport(
             n=len(recs),
             faithfulness_rate=round(grounded / len(recs), 4),
-            kappa_vs_oracle=round(cohens_kappa(judge_labels, oracle_labels), 4),
+            kappa_vs_oracle=None if kappa is None else round(kappa, 4),
         )
 
 
 class OracleJudgeClient:
-    """A judge client that mirrors the oracle — used to demonstrate kappa = 1.0
-    and as the deterministic default when no external judge is configured."""
+    """A judge client that mirrors the oracle: the deterministic default when no
+    external judge is configured. It shows the harness runs, not that a judge is
+    good."""
 
     def complete(self, system: str, user: str) -> str:
         payload = json.loads(user.split("JUDGE_JSON:", 1)[1].strip())
