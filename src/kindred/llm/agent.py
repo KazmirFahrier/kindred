@@ -221,6 +221,7 @@ class TasteAgent:
 
         recs: list[ExplainedRecommendation] = []
         if evidence:
+            phrased = phrase(ctx, self._client)
             by_id = {e.entity_id: e for e in evidence}
             recs = [
                 ExplainedRecommendation(
@@ -229,8 +230,9 @@ class TasteAgent:
                     domain=by_id[x.entity_id].domain,
                     reason=by_id[x.entity_id].reason,
                     blurb=x.blurb,
+                    fallback=phrased.fallback,
                 )
-                for x in phrase(ctx, self._client)
+                for x in phrased.explanations
             ]
 
         message = self._summarize(len(recs), degraded)

@@ -137,3 +137,11 @@ def test_real_tool_error_degrades_instead_of_crashing(  # type: ignore[no-untype
     reply = agent.handle("more noir")
     assert reply.degraded is True
     assert caplog.text.count("index file is locked") >= 2  # logged, not hidden
+
+
+def test_picks_say_when_the_template_replaced_the_model(
+    settings: Settings, pipeline_result: object
+) -> None:
+    refused = TasteAgent.build(settings.warehouse_path, client=ScriptedClient(["no", "no"]))
+    assert all(r.fallback for r in refused.handle("more noir").recommendations)
+    assert not any(r.fallback for r in _agent(settings).handle("more noir").recommendations)

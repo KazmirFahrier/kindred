@@ -31,8 +31,12 @@ def test_rogue_model_never_reaches_the_user(settings: Settings, pipeline_result:
     # plain wording, no error page.
     rogue = ScriptedClient([_INVENTED, _INVENTED])
     recs = personalize(settings.warehouse_path, user_id=0, client=rogue, k=6)
-    assert recs == personalize(settings.warehouse_path, user_id=0, k=6)
+    plain = personalize(settings.warehouse_path, user_id=0, k=6)
+    assert [(r.entity_id, r.blurb) for r in recs] == [(r.entity_id, r.blurb) for r in plain]
     assert len(recs) == 6
+    # The reader of the result can tell that a model was asked and refused.
+    assert all(r.fallback for r in recs)
+    assert not any(r.fallback for r in plain)
     assert 10_000 not in {r.entity_id for r in recs}
 
 
@@ -45,6 +49,22 @@ def test_second_attempt_is_used_when_it_is_good(
         settings.warehouse_path, user_id=0, client=ScriptedClient([_INVENTED, good]), k=3
     )
     assert [r.blurb for r in recs] == [f"model text {i}" for i in ids]
+
+
+def test_second_prompt_says_why_the_first_answer_was_refused(
+    settings: Settings, pipeline_result: object
+) -> None:
+    prompts: list[str] = []
+
+    class Recorder:
+        def complete(self, system: str, user: str) -> str:
+            assert "name no other title" in system  # the rule is stated up front
+            prompts.append(user)
+            return _INVENTED
+
+    personalize(settings.warehouse_path, user_id=0, client=Recorder(), k=3)
+    assert "refused" not in prompts[0]
+    assert "refused: model recommended 1 item(s) not on the whitelist: [10000]" in prompts[1]
 
 
 def test_provider_failure_falls_back(settings: Settings, pipeline_result: object) -> None:

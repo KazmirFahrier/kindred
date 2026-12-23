@@ -10,10 +10,12 @@ The gate checks three things and rejects the whole response if any of them fails
 
 * **shape** — valid JSON with real integer ids and non-empty text blurbs;
 * **ids** — exactly the whitelist: nothing extra, nothing left out;
-* **titles** — a blurb may not name a *different* catalogue item.
+* **text** — a blurb is short and does not name a *different* catalogue item.
 
 What it cannot see: a claim about an item that is false, or a title that is not in
-the catalogue at all. Those need a judge (``llm/judge.py``).
+the catalogue at all. Those need a judge (``llm/judge.py``). And it can refuse a good
+sentence when a title is an ordinary word: with a film called "It" in the catalogue,
+"It is a dark one" about another item is refused.
 """
 
 from __future__ import annotations
@@ -26,6 +28,10 @@ from dataclasses import dataclass
 
 class GroundingError(Exception):
     """Raised when model output is malformed or not grounded in the whitelist."""
+
+
+# The longest blurb accepted from a model. The prompt states the same number.
+MAX_BLURB_CHARS = 300
 
 
 @dataclass(frozen=True)
@@ -44,21 +50,13 @@ def parse_and_gate(
     violation — we do not silently keep the valid subset, because a model that
     invents one item has demonstrated it cannot be trusted for this turn.
 
+    The text checks run only when ``title_of`` is given. They are for text a model
+    wrote; the template copies its text from the evidence.
+
     Every rejection is a :class:`GroundingError`. This is the trust boundary for
     untrusted output, so no other exception type may escape it.
     """
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, RecursionError) as exc:
-        # ValueError covers JSONDecodeError and integers too long to convert;
-        # RecursionError covers absurdly nested input.
-        raise GroundingError(f"model output is not valid JSON: {type(exc).__name__}") from exc
-
-    if not isinstance(parsed, dict) or "picks" not in parsed:
-        raise GroundingError("model output missing 'picks'")
-    picks = parsed["picks"]
-    if not isinstance(picks, list):
-        raise GroundingError("'picks' is not a list")
+    picks = read_list(raw, "picks", GroundingError)
 
     explanations: dict[int, Explanation] = {}
     ungrounded: list[int] = []
@@ -78,9 +76,30 @@ def parse_and_gate(
     missing = allowed_ids - set(explanations)
     if missing:
         raise GroundingError(f"model left out {len(missing)} whitelisted item(s)")
-    for explanation in explanations.values():
-        _reject_foreign_title(explanation, title_of or {})
+    if title_of is not None:
+        lowered = {title: title.lower() for title in title_of.values() if title}
+        for explanation in explanations.values():
+            _check_text(explanation, title_of.get(explanation.entity_id, ""), lowered)
     return list(explanations.values())
+
+
+def read_list(raw: str, key: str, error: type[Exception]) -> list[object]:
+    """Return the list under ``key`` in a model's JSON answer, or raise ``error``.
+
+    Shared by the gate and the judge: both read answers that nobody controls.
+    """
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        # ValueError covers JSONDecodeError and integers too long to convert;
+        # RecursionError covers absurdly nested input.
+        raise error(f"model output is not valid JSON: {type(exc).__name__}") from exc
+    if not isinstance(parsed, dict) or key not in parsed:
+        raise error(f"model output missing '{key}'")
+    items = parsed[key]
+    if not isinstance(items, list):
+        raise error(f"'{key}' is not a list")
+    return items
 
 
 def _read_pick(pick: object) -> tuple[int, str]:
@@ -92,17 +111,24 @@ def _read_pick(pick: object) -> tuple[int, str]:
     raise GroundingError(f"malformed pick: {repr(pick)[:80]}")
 
 
-def _reject_foreign_title(explanation: Explanation, title_of: Mapping[int, str]) -> None:
-    own = title_of.get(explanation.entity_id, "")
-    # Remove the item's own title first, so "Alien" inside "Alien 3" is not a hit.
-    text = explanation.blurb.replace(own, " ") if own else explanation.blurb
-    for title in title_of.values():
-        # The cheap substring test keeps this fast on a large catalogue.
-        if title and title != own and title in text and _has_whole(title, text):
+def _check_text(explanation: Explanation, own: str, lowered: Mapping[str, str]) -> None:
+    """Refuse a blurb that is too long or that names another catalogue item."""
+    text = explanation.blurb
+    if len(text) > MAX_BLURB_CHARS:
+        raise GroundingError(
+            f"blurb for item {explanation.entity_id} is longer than {MAX_BLURB_CHARS} characters"
+        )
+    # The cheap substring test keeps this fast on a large catalogue.
+    text_lowered = text.lower()
+    named = [title for title, low in lowered.items() if low in text_lowered]
+    # Longest title first, and blank out each one found, so "Alien 3" is never read
+    # as "Alien", whichever of the two the blurb is about.
+    for title in sorted(named, key=len, reverse=True):
+        # A one-word title is often an ordinary word, so it counts only when it is
+        # written as in the catalogue: "Heat" is a film, "heat" may not be.
+        flags = 0 if title.isalpha() else re.IGNORECASE
+        text, hits = re.subn(rf"(?<!\w){re.escape(title)}(?!\w)", "\0", text, flags=flags)
+        if hits and title != own:
             raise GroundingError(
                 f"blurb for item {explanation.entity_id} names another item: {title[:60]!r}"
             )
-
-
-def _has_whole(title: str, text: str) -> bool:
-    return re.search(rf"(?<!\w){re.escape(title)}(?!\w)", text) is not None
