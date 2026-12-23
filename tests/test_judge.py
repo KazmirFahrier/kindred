@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from kindred.config import Settings
 from kindred.llm.client import ScriptedClient
 from kindred.llm.judge import (
     FaithfulnessJudge,
+    JudgeError,
     OracleJudgeClient,
     cohens_kappa,
     oracle_verdict,
@@ -62,3 +65,42 @@ def test_mutation_unfaithful_blurb_is_caught() -> None:
     # Judge said both grounded; oracle says item 2 is ungrounded -> disagreement,
     # so kappa drops to 0 (no better than chance) and the discrepancy is visible.
     assert report.kappa_vs_oracle == 0.0
+
+
+_ONE = [
+    ExplainedRecommendation(
+        entity_id=1, title="t", domain="film", reason="shares genre:noir", blurb="noir!"
+    )
+]
+
+
+def _answer(entity_id: object, verdict: object) -> str:
+    return json.dumps({"verdicts": [{"entity_id": entity_id, "verdict": verdict}]})
+
+
+def test_judge_label_may_differ_in_case() -> None:
+    # "Grounded" used to count as ungrounded and take the rate to 0.
+    report = FaithfulnessJudge(ScriptedClient([_answer(1, " Grounded ")])).judge(_ONE)
+    assert report.faithfulness_rate == 1.0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not json",
+        "[]",
+        json.dumps({"verdicts": "all grounded"}),
+        json.dumps({"verdicts": []}),  # no verdict for the item
+        json.dumps({"verdicts": ["grounded"]}),
+        _answer(2, "grounded"),  # an item nobody asked about
+        _answer("1", "grounded"),
+        _answer(1, "mostly grounded"),
+        _answer(1, None),
+    ],
+)
+def test_unusable_judge_answer_is_never_a_score(bad: str) -> None:
+    # Asked once more, then an error: the blurbs are not blamed for it.
+    good = _answer(1, "grounded")
+    assert FaithfulnessJudge(ScriptedClient([bad, good])).judge(_ONE).faithfulness_rate == 1.0
+    with pytest.raises(JudgeError, match="two attempts"):
+        FaithfulnessJudge(ScriptedClient([bad, bad])).judge(_ONE)

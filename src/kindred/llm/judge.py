@@ -9,16 +9,24 @@ Design note (a defect fixed from campaign-copilot, where ``cohens_kappa`` was
 *claimed* in the report but never implemented): the metric is implemented here
 and unit-tested against hand-computed values. It is reported next to the
 faithfulness rate; nothing refuses a judge with a low kappa yet.
+
+The judge's own answer is checked too, as strictly as the writer's: an answer that
+cannot be read is asked for once more, and then stops the run. It is never counted
+as "ungrounded", which would blame the blurbs for the judge's mistake.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from typing import Literal
 
-from kindred.llm.client import LLMClient
+from kindred.llm.client import LLMClient, LLMClientError
+from kindred.llm.grounding import read_list
 from kindred.llm.personalize import ExplainedRecommendation
+
+log = logging.getLogger(__name__)
 
 Verdict = Literal["grounded", "ungrounded"]
 
@@ -67,6 +75,31 @@ def cohens_kappa(a: list[str], b: list[str]) -> float | None:
     return (p_o - p_e) / (1.0 - p_e)
 
 
+class JudgeError(Exception):
+    """Raised when the judge's answer cannot be used."""
+
+
+def _read_verdicts(raw: str, wanted: set[int]) -> dict[int, Verdict]:
+    """Read one verdict for each wanted item, or raise :class:`JudgeError`."""
+    verdicts: dict[int, Verdict] = {}
+    for item in read_list(raw, "verdicts", JudgeError):
+        entity_id = item.get("entity_id") if isinstance(item, dict) else None
+        label = item.get("verdict") if isinstance(item, dict) else None
+        label = label.strip().lower() if isinstance(label, str) else None
+        if type(entity_id) is not int or entity_id not in wanted:
+            raise JudgeError(f"verdict for an unknown item: {repr(item)[:80]}")
+        if label == "grounded":
+            verdicts.setdefault(entity_id, "grounded")
+        elif label == "ungrounded":
+            verdicts.setdefault(entity_id, "ungrounded")
+        else:
+            raise JudgeError(f"not a verdict: {repr(item)[:80]}")
+    missing = wanted - set(verdicts)
+    if missing:
+        raise JudgeError(f"no verdict for {len(missing)} item(s)")
+    return verdicts
+
+
 @dataclass(frozen=True)
 class JudgeReport:
     n: int
@@ -97,16 +130,11 @@ class FaithfulnessJudge:
         if not recs:
             return JudgeReport(n=0, faithfulness_rate=0.0, kappa_vs_oracle=None)
 
-        raw = self._client.complete(self._SYSTEM, self._prompt(recs))
-        parsed = json.loads(raw)
-        verdict_by_id = {
-            int(v["entity_id"]): str(v["verdict"]) for v in parsed["verdicts"]
-        }
-
+        verdict_by_id = self._verdicts(recs)
         judge_labels: list[str] = []
         oracle_labels: list[str] = []
         for r in recs:
-            judge_labels.append(verdict_by_id.get(r.entity_id, "ungrounded"))
+            judge_labels.append(verdict_by_id[r.entity_id])
             oracle_labels.append(oracle_verdict(r.reason, r.blurb))
 
         grounded = sum(1 for v in judge_labels if v == "grounded")
@@ -116,6 +144,18 @@ class FaithfulnessJudge:
             faithfulness_rate=round(grounded / len(recs), 4),
             kappa_vs_oracle=None if kappa is None else round(kappa, 4),
         )
+
+    def _verdicts(self, recs: list[ExplainedRecommendation]) -> dict[int, Verdict]:
+        wanted = {r.entity_id for r in recs}
+        for attempt in (1, 2):
+            try:
+                return _read_verdicts(
+                    self._client.complete(self._SYSTEM, self._prompt(recs)), wanted
+                )
+            except (JudgeError, LLMClientError) as exc:
+                log.warning("judge attempt %d failed: %s", attempt, exc)
+                failure = exc
+        raise JudgeError(f"no usable answer in two attempts: {failure}") from failure
 
 
 class OracleJudgeClient:
