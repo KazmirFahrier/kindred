@@ -118,7 +118,8 @@ split:
 | hybrid, graph on (CF + pop + graph) | **0.2766** | **0.1637** |
 
 Collaborative filtering beats popularity by **5.5×** on recall, and the graph adds
-a further ~18%. The lift is real, not an artefact of popularity. Domain mix across
+a further ~18% (one seed and 47 users, 29 of whom could not score a hit: the fourth
+pass, H2, replaces these numbers). Domain mix across
 all users' top-10 is balanced (book 342 / music 475 / film 383), so the
 diversity story holds too. This baseline is now in EVAL_REPORT.
 
@@ -248,7 +249,7 @@ Vector search and an LLM in the first line of the README (neither is connected),
 19 and 57 tests, ~97% coverage, an "upcoming" eval harness, tables that "the graph
 and the recommender both consume" (they do not), an unused PySpark dependency.
 
-## Still open
+## Still open after the fourth pass
 
 - No real language model has been connected, so the gate has only met bad answers
   written by hand.
@@ -260,6 +261,81 @@ and the recommender both consume" (they do not), an unused PySpark dependency.
 ## Net (fourth pass)
 
 Suite: 126 tests, ruff + mypy --strict clean, ~95% coverage.
+
+---
+
+# Fifth pass
+
+A second reading of the merged fourth pass, mostly of the text boundary: what the
+chat, the gate and the judge do with sentences nobody had tried. No number in
+`EVAL_REPORT.md` changes.
+
+### A5 — Chat: the second "more ..." could be ignored  *(fixed)*
+Every boost added the same 0.5, so popularity decided between two boosted genres.
+"More ambient" and then "more noir" gave no noir. This happened in 36 of the 110
+ordered genre pairs, and in 106 of 342 on MovieLens small. *Fix:* boosted genres take
+turns, the latest request first. A test tries every pair.
+
+### A6 — Chat: some negations did the opposite  *(fixed)*
+
+| input | before | after |
+|-------|--------|-------|
+| "I don't hate noir" | mutes noir | nothing |
+| "not only noir but also jazz" | mutes both | boosts both |
+| "I used to hate jazz but now I love it" | mutes jazz | nothing ("it" is not resolved) |
+| "I like jazz less than noir" | boosts jazz, mutes noir | boosts jazz |
+| "more noir than comedy" | boosts both | boosts noir |
+| "I can't get enough noir" | mutes noir | boosts noir |
+| "I don't want noir, I want jazz" | mutes both | mutes noir, boosts jazz |
+| "I hate noir, play jazz" | mutes both | mutes noir |
+| "do not reset" | resets | does not reset |
+
+*Fix:* a few phrases are read as a whole, and a clause inherits the sentiment of the
+one before it only if the genre follows directly. The aim is to do nothing when the
+rules cannot tell. They are still rules: "I don't want only noir" mutes noir, and
+"I like jazz less than noir" does not boost noir. The parser is also linear in the
+length of the message now; 200,000 characters used to take 35 seconds.
+
+### B6 — The judge had no gate  *(fixed)*
+An answer of "Grounded" with a capital letter, or a missing verdict, counted as
+ungrounded, so a perfect set of blurbs could score 0. Broken JSON raised a raw error.
+*Fix:* the label may differ in case and spaces, every item needs a verdict, and an
+answer that cannot be read is asked for once more and then raises `JudgeError`.
+
+### B7 — Gate: a rule the model was never told  *(fixed)*
+A blurb that names another title is refused, but the prompt did not say so, the
+second attempt sent the same prompt again, and nothing showed that the template had
+replaced the model's text. *Fix:* the prompt states the rules, the second prompt says
+why the first answer was refused, and each item carries a `fallback` flag. "Because you
+liked X" is still refused on purpose: X is not in the evidence the model is given.
+Also, "Alien 3" passed in a blurb about "Alien", small letters passed, and a blurb
+could be any length; all three are refused now.
+
+### L7 — "No variant can reach" was not true of the graph  *(fixed)*
+`kindred eval` said so about held-out items with no rating in train. The graph can
+reach them, because it links items by creator and genre. Only the wording was wrong.
+
+### L8 — Small things  *(fixed)*
+The five seed items used an item's highest rating where the factors use its latest;
+an item id that does not exist was pinned without a word; a user without ratings got
+the popular list with no sign of it (`known_user` in the API, a note in the CLI), and
+the CLI's default user, 0, does not exist on MovieLens; the package docstring still
+said the recommender uses vector search.
+
+## Still open
+
+The four points under the fourth pass, and:
+
+- A noir film never leads to a noir book. Each item keeps its ten closest links, ties
+  go to the other domains by id, and songs fill the places before any book.
+- An adapter must raise `LLMClientError`. Any other error from a provider still stops
+  the request in `explain`.
+- `lake.write` deletes the old files before it writes the new ones.
+- The API has no login and no rate limit.
+
+## Net (fifth pass)
+
+Suite: 178 tests, ruff + mypy --strict clean, ~96% coverage.
 
 ---
 

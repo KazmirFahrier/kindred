@@ -84,10 +84,12 @@ network.
 *what* to recommend; the LLM only phrases *how*. The model is shown only the
 whitelisted candidates and its output is passed through a gate
 (`llm/grounding.py`) that rejects the entire response if an id is off the
-whitelist, if an item is left out, or if a blurb names a different catalogue item.
-A rejected response is asked for once more, and then the template writes the text,
-so the user still gets the list. The gate does not judge whether a sentence about
-the right item is *true*; that is what `kindred judge` is for.
+whitelist, if an item is left out, or if a blurb is too long or names a different
+catalogue item. A rejected response is asked for once more, with the reason, and then
+the template writes the text, so the user still gets the list. Each item says whether
+that happened (`fallback`). The gate does not judge whether a sentence about the right
+item is *true*; that is what `kindred judge` is for. The judge's own answer is checked
+too: one that cannot be read is an error, never a score.
 
 **Headline result** (`kindred eval --seeds 300`): over 300 synthetic worlds, adding
 the taste graph lifts recall@10 from **0.67 to 0.78**, and it helps in 275 of them.
@@ -119,7 +121,7 @@ The same checks as `campaign-copilot`, run by CI on pull requests and on pushes 
 ```bash
 ruff check src tests   # lint
 mypy                   # strict type-checking, zero errors
-pytest                 # 126 tests, coverage gate at 85% (currently ~95%)
+pytest                 # 178 tests, coverage gate at 85% (currently ~96%)
 ```
 
 Design principles carried throughout:
@@ -175,7 +177,11 @@ Nothing downstream knows which backend is live:
 - New ratings are picked up only when the service restarts.
 - SVD builds the full user-by-item grid in memory, which fits MovieLens small and
   not MovieLens 25M.
-- The chat reads intent with rules. They handle negation and mixed sentences, not
-  sarcasm or paraphrase.
+- The chat reads intent with rules. They handle common negations and mixed
+  sentences, not sarcasm or paraphrase. Where they cannot tell, they aim to do
+  nothing rather than the opposite of what was asked.
 - The gate cannot spot an invented title that is not in the catalogue, or a false
-  statement about a real one.
+  statement about a real one. It can refuse a good sentence when a title is also an
+  ordinary word at the start of a sentence, such as "It".
+- A noir film never leads to a noir book: ten links per item are kept, and in this
+  data the ten closest are always films and songs.

@@ -23,9 +23,10 @@ sat in the user's own history and could not be a hit. The best possible recall w
 `k = 10`, seed `1729`, synthetic sources (`generate_sources`). Every sort has a
 tie-break, so the numbers are the same on every machine.
 
-`kindred eval` also prints how many held-out items appear nowhere in train, since no
-variant can return those. On this seed there are **0**. On MovieLens small there
-are 12 of 363.
+`kindred eval` also prints how many held-out items have no rating in train. The two
+rules and collaborative filtering cannot return those. The graph can, because it links
+items by creator and genre, not by ratings. On this seed there are **0**. On MovieLens
+small there are 12 of 363.
 
 ## One world (seed 1729, 29 test users)
 
@@ -113,7 +114,9 @@ into every blurb, so the rate can only be 1.0. And since every label is `grounde
 kappa is undefined: chance alone explains the agreement. (It used to be printed as
 1.0.) The numbers become meaningful with a real model writing the blurbs, a real
 judge, and labelled examples of both kinds. `tests/test_judge.py` shows the metric
-reacting: an unfaithful blurb that the judge misses takes kappa to 0.
+reacting: an unfaithful blurb that the judge misses takes kappa to 0. An answer from
+the judge that cannot be read is asked for once more and then raises an error, so it
+is never counted against the blurbs.
 
 ## Serving latency
 
@@ -128,7 +131,8 @@ machine; these are from a four-core cloud machine, without a language model.
 | MovieLens small, 9,724 rated films | recommend | 53 ms | 163 ms | 150 ms |
 | MovieLens small, 9,724 rated films | explain | 123 ms | 244 ms | 150 ms |
 
-On MovieLens some requests still pass the budget. Most of that time is the walk
+On this machine some MovieLens requests still pass the budget. On a faster one the same
+code took 18 ms (median) and 61 ms (slowest) for `recommend`. Most of that time is the walk
 through the graph, which `explain` does twice.
 
 ## Guardrails
